@@ -42,9 +42,9 @@ pub fn dispatch_command(
             client.activate_window(parse_input(input)?)?;
             Ok(Value::Null)
         }
-        "get_screenshot" => Ok(serde_json::to_value(
+        "get_screenshot" => Ok(serde_json::to_value(vec![
             client.get_screenshot(parse_input(input)?)?,
-        )?),
+        ])?),
         "get_window_state" => Ok(serde_json::to_value(
             client.get_window_state(parse_input(input)?)?,
         )?),
@@ -85,10 +85,9 @@ pub fn dispatch_command(
             client.key_up(parse_input(input)?)?;
             Ok(Value::Null)
         }
-        "type_characters" => {
-            client.type_characters(parse_input(input)?)?;
-            Ok(Value::Null)
-        }
+        "type_characters" => Ok(serde_json::to_value(
+            client.type_characters(parse_input(input)?)?,
+        )?),
         "type_text" => {
             client.type_text(parse_input(input)?)?;
             Ok(Value::Null)
@@ -225,8 +224,8 @@ mod tests {
         fn key_up(&mut self, _input: KeyUpInput) -> Result<()> {
             Ok(())
         }
-        fn type_characters(&mut self, _input: TypeCharactersInput) -> Result<()> {
-            Ok(())
+        fn type_characters(&mut self, input: TypeCharactersInput) -> Result<usize> {
+            Ok(input.text.chars().count())
         }
         fn type_text(&mut self, _input: TypeTextInput) -> Result<()> {
             Ok(())

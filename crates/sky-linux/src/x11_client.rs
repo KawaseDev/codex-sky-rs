@@ -1114,7 +1114,7 @@ impl DesktopClient for X11FullDesktopClient {
         Ok(())
     }
 
-    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<()> {
+    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<usize> {
         let window = input.window.map(|t| t.id);
         let shift_kc = self.keymap.shift_keycode();
         let chars: Vec<char> = input.text.chars().collect();
@@ -1166,7 +1166,7 @@ impl DesktopClient for X11FullDesktopClient {
                 std::thread::sleep(Duration::from_millis(CHAR_DELAY_MS));
             }
         }
-        Ok(())
+        Ok(chars.len())
     }
 
     fn type_text(&mut self, input: TypeTextInput) -> Result<()> {
@@ -1219,6 +1219,7 @@ impl DesktopClient for X11FullDesktopClient {
             text: input.text,
             window: input.window,
         })
+        .map(|_| ())
     }
 
     fn clipboard_read(&mut self, _input: ClipboardReadInput) -> Result<ClipboardHandle> {

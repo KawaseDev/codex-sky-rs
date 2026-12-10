@@ -212,17 +212,25 @@ impl LinuxSkyClient {
             .await
     }
 
-    /// 5. `get_screenshot` (observation: wait-only, reads JPEG from disk -> MediaPayload)
+    /// 5. `get_screenshot` (observation: wait-only, reads JPEG(s) from disk -> Vec<MediaPayload>)
     pub async fn get_screenshot(
         &self,
         input: GetScreenshotInput,
-    ) -> Result<MediaPayload, SkyError> {
+    ) -> Result<Vec<MediaPayload>, SkyError> {
         let val = self
             .call_observation("get_screenshot", serde_json::to_value(input)?)
             .await?;
-        let raw: ScreenshotRef = serde_json::from_value(val)?;
-        let bytes = tokio::fs::read(&raw.filepath).await?;
-        Ok(MediaPayload::from_bytes(raw.filepath, bytes, "image/jpeg"))
+        let refs: Vec<ScreenshotRef> = if val.is_array() {
+            serde_json::from_value(val)?
+        } else {
+            vec![serde_json::from_value(val)?]
+        };
+        let mut out = Vec::with_capacity(refs.len());
+        for raw in refs {
+            let bytes = tokio::fs::read(&raw.filepath).await?;
+            out.push(MediaPayload::from_bytes(raw.filepath, bytes, "image/jpeg"));
+        }
+        Ok(out)
     }
 
     /// 6. `get_window_state` (observation: wait-only, ElementIds::assign, hydrates JPEG screenshots)
@@ -424,7 +432,7 @@ while IFS= read -r line; do
   fi
   case "$line" in
     *'"command":"get_screenshot"'*)
-      printf '{{"id":%s,"ok":true,"output":{{"filepath":"{}"}},"error":null,"restart":false}}\n' "$id"
+      printf '{{"id":%s,"ok":true,"output":[{{"filepath":"{}"}}],"error":null,"restart":false}}\n' "$id"
       ;;
     *'"command":"get_window_state"'*)
       printf '{{"id":%s,"ok":true,"output":{{"window":{{"id":10,"app":"demo","title":"Demo","x":0,"y":0,"width":100,"height":100,"focused":true,"modal":false}},"ax_tree":{{"id":"atspi:btn1","role":"push button","name":"OK","children":[]}},"ax_tree_source":"at_spi","screenshots":[{{"filepath":"{}"}}]}},"error":null,"restart":false}}\n' "$id"
@@ -459,12 +467,13 @@ done
         assert!(!client.audio_enabled());
 
         // Screenshot hydration
-        let shot = client
+        let shots = client
             .get_screenshot(GetScreenshotInput::default())
             .await
             .unwrap();
-        assert_eq!(shot.bytes, b"\xFF\xD8\xFFmockjpeg");
-        assert!(shot.data_url.starts_with("data:image/jpeg;base64,"));
+        assert_eq!(shots.len(), 1);
+        assert_eq!(shots[0].bytes, b"\xFF\xD8\xFFmockjpeg");
+        assert!(shots[0].data_url.starts_with("data:image/jpeg;base64,"));
 
         // Window state assigns compact ID and resolves on click
         let state = client

@@ -93,6 +93,11 @@ impl WaylandClient {
         }
 
         let uinput = create_uinput_device().ok();
+        if uinput.is_some() {
+            // Give Hyprland/libinput a brief moment to register the new uinput device
+            // so the very first click/key event is never dropped.
+            std::thread::sleep(Duration::from_millis(120));
+        }
 
         Ok(Self {
             hypr_socket,
@@ -228,6 +233,57 @@ impl WaylandClient {
         let bounds = atspi.get_element_bounds(element_id)?;
         let (x, y) = bounds.center();
         Ok(Point { x, y })
+    }
+
+    fn resolve_window_origin(&mut self, target: Option<sky_protocol::Target>) -> Result<Point> {
+        let Some(target) = target else {
+            return Ok(Point { x: 0, y: 0 });
+        };
+        let windows = self.list_windows()?;
+        let win = windows
+            .into_iter()
+            .find(|w| w.id == target.id)
+            .ok_or_else(|| anyhow!("window {} not found on Hyprland", target.id))?;
+        Ok(Point { x: win.x, y: win.y })
+    }
+
+    fn resolve_chord_evdev(&self, chord: &str) -> Result<Vec<Key>> {
+        let syms = parse_key_chord(chord)?;
+        let mut keys = Vec::with_capacity(syms.len() + 1);
+        let mut has_shift = false;
+        for &s in &syms {
+            if s == XK_SHIFT_L || s == XK_SHIFT_R {
+                has_shift = true;
+            }
+            let (k, needs_shift) = keysym_to_evdev_key_with_shift(s)?;
+            if needs_shift && !has_shift {
+                keys.push(Key::KEY_LEFTSHIFT);
+                has_shift = true;
+            }
+            keys.push(k);
+        }
+        Ok(keys)
+    }
+
+    fn with_held_chord<F, R>(&mut self, chord: Option<&str>, f: F) -> Result<R>
+    where
+        F: FnOnce(&mut Self) -> Result<R>,
+    {
+        let held = match chord {
+            Some(c) if !c.trim().is_empty() => {
+                let keys = self.resolve_chord_evdev(c)?;
+                for &k in &keys {
+                    self.emit_evdev_key(k, true)?;
+                }
+                keys
+            }
+            _ => Vec::new(),
+        };
+        let res = f(self);
+        for &k in held.iter().rev() {
+            let _ = self.emit_evdev_key(k, false);
+        }
+        res
     }
 }
 
@@ -431,57 +487,89 @@ impl DesktopClient for WaylandClient {
         if count == 0 {
             bail!("click_count must be at least 1");
         }
+        let origin = self.resolve_window_origin(input.window)?;
         if let Some(target) = input.window {
             self.activate_window(ActivateWindowInput { window: target })?;
         }
-        if let Some(ref elem_id) = input.element_id {
-            let pt = self.resolve_element_point(elem_id)?;
-            self.smooth_move(pt)?;
+        let dest = if let Some(ref elem_id) = input.element_id {
+            Some(self.resolve_element_point(elem_id)?)
         } else if let (Some(x), Some(y)) = (input.x, input.y) {
-            self.smooth_move(Point { x, y })?;
-        }
+            Some(Point {
+                x: origin.x.saturating_add(x),
+                y: origin.y.saturating_add(y),
+            })
+        } else {
+            None
+        };
 
         let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
         let btn = input.mouse_button.unwrap_or(MouseButton::Left);
 
-        for i in 0..count {
-            self.emit_mouse_button(btn, true)?;
-            std::thread::sleep(Duration::from_millis(hold_ms));
-            self.emit_mouse_button(btn, false)?;
-            if i + 1 < count {
-                std::thread::sleep(Duration::from_millis(MULTI_CLICK_DELAY_MS));
+        self.with_held_chord(input.key.as_deref(), |this| {
+            if let Some(pt) = dest {
+                this.smooth_move(pt)?;
+                std::thread::sleep(Duration::from_millis(10));
             }
-        }
-        Ok(())
+            for i in 0..count {
+                this.emit_mouse_button(btn, true)?;
+                std::thread::sleep(Duration::from_millis(hold_ms));
+                this.emit_mouse_button(btn, false)?;
+                if i + 1 < count {
+                    std::thread::sleep(Duration::from_millis(MULTI_CLICK_DELAY_MS));
+                }
+            }
+            Ok(())
+        })
     }
 
     fn move_cursor(&mut self, input: MoveInput) -> Result<()> {
-        self.smooth_move(Point {
-            x: input.x,
-            y: input.y,
-        })
+        let origin = self.resolve_window_origin(input.window)?;
+        let dest = Point {
+            x: origin.x.saturating_add(input.x),
+            y: origin.y.saturating_add(input.y),
+        };
+        self.with_held_chord(input.key.as_deref(), |this| this.smooth_move(dest))
     }
 
     fn move_relative(&mut self, input: MoveRelativeInput) -> Result<()> {
         let cur = self.query_cursor_pos()?;
-        self.smooth_move(Point {
+        let dest = Point {
             x: cur.x.saturating_add(input.dx),
             y: cur.y.saturating_add(input.dy),
-        })
+        };
+        self.with_held_chord(input.key.as_deref(), |this| this.smooth_move(dest))
     }
 
     fn drag(&mut self, input: DragInput) -> Result<()> {
         if input.path.len() < 2 {
             bail!("drag requires a path with at least 2 points");
         }
-        self.smooth_move(input.path[0])?;
-        self.emit_mouse_button(MouseButton::Left, true)?;
-        std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
-        for &pt in &input.path[1..] {
-            self.smooth_move(pt)?;
+        let origin = self.resolve_window_origin(input.window)?;
+        if let Some(target) = input.window {
+            self.activate_window(ActivateWindowInput { window: target })?;
         }
-        self.emit_mouse_button(MouseButton::Left, false)?;
-        Ok(())
+        let pts: Vec<Point> = input
+            .path
+            .iter()
+            .map(|p| Point {
+                x: origin.x.saturating_add(p.x),
+                y: origin.y.saturating_add(p.y),
+            })
+            .collect();
+        self.with_held_chord(input.key.as_deref(), |this| {
+            this.smooth_move(pts[0])?;
+            std::thread::sleep(Duration::from_millis(10));
+            this.emit_mouse_button(MouseButton::Left, true)?;
+            std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+            let res = (|| {
+                for &pt in &pts[1..] {
+                    this.smooth_move(pt)?;
+                }
+                Ok(())
+            })();
+            let _ = this.emit_mouse_button(MouseButton::Left, false);
+            res
+        })
     }
 
     fn drag_handle(&mut self, input: DragHandleInput) -> Result<()> {
@@ -519,32 +607,40 @@ impl DesktopClient for WaylandClient {
         if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
             bail!("scroll cannot specify both element_id and x/y coordinates");
         }
-        if let Some(ref elem_id) = input.element_id {
-            let pt = self.resolve_element_point(elem_id)?;
-            self.smooth_move(pt)?;
+        let origin = self.resolve_window_origin(input.window)?;
+        let dest = if let Some(ref elem_id) = input.element_id {
+            Some(self.resolve_element_point(elem_id)?)
         } else if let (Some(x), Some(y)) = (input.x, input.y) {
-            self.smooth_move(Point { x, y })?;
-        }
+            Some(Point {
+                x: origin.x.saturating_add(x),
+                y: origin.y.saturating_add(y),
+            })
+        } else {
+            None
+        };
 
         let ticks = scroll_ticks(input.pixels);
-        for i in 0..ticks {
-            self.emit_scroll_tick(input.direction)?;
-            if i + 1 < ticks {
-                std::thread::sleep(Duration::from_millis(SCROLL_DELAY_MS));
+        let direction = input.direction;
+        self.with_held_chord(input.key.as_deref(), |this| {
+            if let Some(pt) = dest {
+                this.smooth_move(pt)?;
+                std::thread::sleep(Duration::from_millis(10));
             }
-        }
-        Ok(())
+            for i in 0..ticks {
+                this.emit_scroll_tick(direction)?;
+                if i + 1 < ticks {
+                    std::thread::sleep(Duration::from_millis(SCROLL_DELAY_MS));
+                }
+            }
+            Ok(())
+        })
     }
 
     fn press_key(&mut self, input: PressKeyInput) -> Result<()> {
         if let Some(target) = input.window {
             self.activate_window(ActivateWindowInput { window: target })?;
         }
-        let syms = parse_key_chord(&input.key)?;
-        let keys: Vec<Key> = syms
-            .iter()
-            .map(|&s| keysym_to_evdev_key(s))
-            .collect::<Result<_>>()?;
+        let keys = self.resolve_chord_evdev(&input.key)?;
         let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
 
         for &k in &keys {
@@ -558,9 +654,8 @@ impl DesktopClient for WaylandClient {
     }
 
     fn key_down(&mut self, input: KeyDownInput) -> Result<()> {
-        let syms = parse_key_chord(&input.key)?;
-        for sym in syms {
-            let key = keysym_to_evdev_key(sym)?;
+        let keys = self.resolve_chord_evdev(&input.key)?;
+        for key in keys {
             if self.keyboard.press(None, (key.code() & 0xff) as u8)? {
                 self.emit_evdev_key(key, true)?;
             }
@@ -569,9 +664,8 @@ impl DesktopClient for WaylandClient {
     }
 
     fn key_up(&mut self, input: KeyUpInput) -> Result<()> {
-        let syms = parse_key_chord(&input.key)?;
-        for sym in syms.into_iter().rev() {
-            let key = keysym_to_evdev_key(sym)?;
+        let keys = self.resolve_chord_evdev(&input.key)?;
+        for key in keys.into_iter().rev() {
             if self.keyboard.release(None, (key.code() & 0xff) as u8) {
                 self.emit_evdev_key(key, false)?;
             }
@@ -579,7 +673,7 @@ impl DesktopClient for WaylandClient {
         Ok(())
     }
 
-    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<()> {
+    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<usize> {
         if let Some(target) = input.window {
             self.activate_window(ActivateWindowInput { window: target })?;
         }
@@ -599,7 +693,7 @@ impl DesktopClient for WaylandClient {
                 std::thread::sleep(Duration::from_millis(CHAR_DELAY_MS));
             }
         }
-        Ok(())
+        Ok(chars.len())
     }
 
     fn type_text(&mut self, input: TypeTextInput) -> Result<()> {
@@ -615,11 +709,57 @@ impl DesktopClient for WaylandClient {
                 window: input.window,
                 ..Default::default()
             })?;
+        } else if let Some(target) = input.window {
+            self.activate_window(ActivateWindowInput { window: target })?;
         }
-        self.type_characters(TypeCharactersInput {
+
+        // For non-ASCII or multiline text, paste safely via wl-copy while restoring prior clipboard
+        let needs_paste = input.text.chars().any(|c| !c.is_ascii() || c == '\n' || c == '\r');
+        if needs_paste {
+            let prev = Command::new("wl-paste")
+                .arg("--no-newline")
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| o.stdout);
+            if let Ok(mut child) = Command::new("wl-copy")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(input.text.as_bytes());
+                }
+                let _ = child.wait();
+                std::thread::sleep(Duration::from_millis(20));
+                let paste_res = self.press_key(PressKeyInput {
+                    key: "ctrl+v".to_string(),
+                    duration: None,
+                    window: None,
+                });
+                std::thread::sleep(Duration::from_millis(40));
+                if let Some(prev_bytes) = prev
+                    && let Ok(mut restore) = Command::new("wl-copy")
+                        .stdin(Stdio::piped())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                {
+                    if let Some(mut stdin) = restore.stdin.take() {
+                        let _ = stdin.write_all(&prev_bytes);
+                    }
+                    let _ = restore.wait();
+                }
+                return paste_res;
+            }
+        }
+
+        let _ = self.type_characters(TypeCharactersInput {
             text: input.text,
-            window: input.window,
-        })
+            window: None,
+        })?;
+        Ok(())
     }
 
     fn clipboard_read(&mut self, _input: ClipboardReadInput) -> Result<ClipboardHandle> {
@@ -723,94 +863,150 @@ fn create_uinput_device() -> Result<VirtualDevice> {
     Ok(dev)
 }
 
-fn keysym_to_evdev_key(sym: u32) -> Result<Key> {
-    let key = match sym {
-        0x0041 | 0x0061 => Key::KEY_A,
-        0x0042 | 0x0062 => Key::KEY_B,
-        0x0043 | 0x0063 => Key::KEY_C,
-        0x0044 | 0x0064 => Key::KEY_D,
-        0x0045 | 0x0065 => Key::KEY_E,
-        0x0046 | 0x0066 => Key::KEY_F,
-        0x0047 | 0x0067 => Key::KEY_G,
-        0x0048 | 0x0068 => Key::KEY_H,
-        0x0049 | 0x0069 => Key::KEY_I,
-        0x004a | 0x006a => Key::KEY_J,
-        0x004b | 0x006b => Key::KEY_K,
-        0x004c | 0x006c => Key::KEY_L,
-        0x004d | 0x006d => Key::KEY_M,
-        0x004e | 0x006e => Key::KEY_N,
-        0x004f | 0x006f => Key::KEY_O,
-        0x0050 | 0x0070 => Key::KEY_P,
-        0x0051 | 0x0071 => Key::KEY_Q,
-        0x0052 | 0x0072 => Key::KEY_R,
-        0x0053 | 0x0073 => Key::KEY_S,
-        0x0054 | 0x0074 => Key::KEY_T,
-        0x0055 | 0x0075 => Key::KEY_U,
-        0x0056 | 0x0076 => Key::KEY_V,
-        0x0057 | 0x0077 => Key::KEY_W,
-        0x0058 | 0x0078 => Key::KEY_X,
-        0x0059 | 0x0079 => Key::KEY_Y,
-        0x005a | 0x007a => Key::KEY_Z,
-        0x0030 => Key::KEY_0,
-        0x0031 => Key::KEY_1,
-        0x0032 => Key::KEY_2,
-        0x0033 => Key::KEY_3,
-        0x0034 => Key::KEY_4,
-        0x0035 => Key::KEY_5,
-        0x0036 => Key::KEY_6,
-        0x0037 => Key::KEY_7,
-        0x0038 => Key::KEY_8,
-        0x0039 => Key::KEY_9,
-        0x0020 => Key::KEY_SPACE,
-        0x002d => Key::KEY_MINUS,
-        0x003d => Key::KEY_EQUAL,
-        0x005b => Key::KEY_LEFTBRACE,
-        0x005d => Key::KEY_RIGHTBRACE,
-        0x005c => Key::KEY_BACKSLASH,
-        0x003b => Key::KEY_SEMICOLON,
-        0x0027 => Key::KEY_APOSTROPHE,
-        0x0060 => Key::KEY_GRAVE,
-        0x002c => Key::KEY_COMMA,
-        0x002e => Key::KEY_DOT,
-        0x002f => Key::KEY_SLASH,
-        0xff08 => Key::KEY_BACKSPACE,
-        0xff09 => Key::KEY_TAB,
-        0xff0d => Key::KEY_ENTER,
-        0xff1b => Key::KEY_ESC,
-        0xffff => Key::KEY_DELETE,
-        0xff50 => Key::KEY_HOME,
-        0xff51 => Key::KEY_LEFT,
-        0xff52 => Key::KEY_UP,
-        0xff53 => Key::KEY_RIGHT,
-        0xff54 => Key::KEY_DOWN,
-        0xff55 => Key::KEY_PAGEUP,
-        0xff56 => Key::KEY_PAGEDOWN,
-        0xff57 => Key::KEY_END,
-        0xff63 => Key::KEY_INSERT,
-        0xffbe => Key::KEY_F1,
-        0xffbf => Key::KEY_F2,
-        0xffc0 => Key::KEY_F3,
-        0xffc1 => Key::KEY_F4,
-        0xffc2 => Key::KEY_F5,
-        0xffc3 => Key::KEY_F6,
-        0xffc4 => Key::KEY_F7,
-        0xffc5 => Key::KEY_F8,
-        0xffc6 => Key::KEY_F9,
-        0xffc7 => Key::KEY_F10,
-        0xffc8 => Key::KEY_F11,
-        0xffc9 => Key::KEY_F12,
-        XK_SHIFT_L => Key::KEY_LEFTSHIFT,
-        XK_SHIFT_R => Key::KEY_RIGHTSHIFT,
-        XK_CONTROL_L => Key::KEY_LEFTCTRL,
-        XK_CONTROL_R => Key::KEY_RIGHTCTRL,
-        XK_CAPS_LOCK => Key::KEY_CAPSLOCK,
-        XK_ALT_L | XK_META_L => Key::KEY_LEFTALT,
-        XK_ALT_R | XK_META_R => Key::KEY_RIGHTALT,
-        XK_SUPER_L => Key::KEY_LEFTMETA,
-        XK_SUPER_R => Key::KEY_RIGHTMETA,
+fn keysym_to_evdev_key_with_shift(sym: u32) -> Result<(Key, bool)> {
+    let pair = match sym {
+        0x0041 | 0x0061 => (Key::KEY_A, false),
+        0x0042 | 0x0062 => (Key::KEY_B, false),
+        0x0043 | 0x0063 => (Key::KEY_C, false),
+        0x0044 | 0x0064 => (Key::KEY_D, false),
+        0x0045 | 0x0065 => (Key::KEY_E, false),
+        0x0046 | 0x0066 => (Key::KEY_F, false),
+        0x0047 | 0x0067 => (Key::KEY_G, false),
+        0x0048 | 0x0068 => (Key::KEY_H, false),
+        0x0049 | 0x0069 => (Key::KEY_I, false),
+        0x004a | 0x006a => (Key::KEY_J, false),
+        0x004b | 0x006b => (Key::KEY_K, false),
+        0x004c | 0x006c => (Key::KEY_L, false),
+        0x004d | 0x006d => (Key::KEY_M, false),
+        0x004e | 0x006e => (Key::KEY_N, false),
+        0x004f | 0x006f => (Key::KEY_O, false),
+        0x0050 | 0x0070 => (Key::KEY_P, false),
+        0x0051 | 0x0071 => (Key::KEY_Q, false),
+        0x0052 | 0x0072 => (Key::KEY_R, false),
+        0x0053 | 0x0073 => (Key::KEY_S, false),
+        0x0054 | 0x0074 => (Key::KEY_T, false),
+        0x0055 | 0x0075 => (Key::KEY_U, false),
+        0x0056 | 0x0076 => (Key::KEY_V, false),
+        0x0057 | 0x0077 => (Key::KEY_W, false),
+        0x0058 | 0x0078 => (Key::KEY_X, false),
+        0x0059 | 0x0079 => (Key::KEY_Y, false),
+        0x005a | 0x007a => (Key::KEY_Z, false),
+        0x0030 => (Key::KEY_0, false),
+        0x0031 => (Key::KEY_1, false),
+        0x0032 => (Key::KEY_2, false),
+        0x0033 => (Key::KEY_3, false),
+        0x0034 => (Key::KEY_4, false),
+        0x0035 => (Key::KEY_5, false),
+        0x0036 => (Key::KEY_6, false),
+        0x0037 => (Key::KEY_7, false),
+        0x0038 => (Key::KEY_8, false),
+        0x0039 => (Key::KEY_9, false),
+        0x0020 => (Key::KEY_SPACE, false),
+        0x0021 => (Key::KEY_1, true),         // !
+        0x0022 => (Key::KEY_APOSTROPHE, true), // "
+        0x0023 => (Key::KEY_3, true),         // #
+        0x0024 => (Key::KEY_4, true),         // $
+        0x0025 => (Key::KEY_5, true),         // %
+        0x0026 => (Key::KEY_7, true),         // &
+        0x0027 => (Key::KEY_APOSTROPHE, false),
+        0x0028 => (Key::KEY_9, true),         // (
+        0x0029 => (Key::KEY_0, true),         // )
+        0x002a => (Key::KEY_8, true),         // *
+        0x002b => (Key::KEY_EQUAL, true),     // +
+        0x002c => (Key::KEY_COMMA, false),
+        0x002d => (Key::KEY_MINUS, false),
+        0x002e => (Key::KEY_DOT, false),
+        0x002f => (Key::KEY_SLASH, false),
+        0x003a => (Key::KEY_SEMICOLON, true), // :
+        0x003b => (Key::KEY_SEMICOLON, false),
+        0x003c => (Key::KEY_COMMA, true),     // <
+        0x003d => (Key::KEY_EQUAL, false),
+        0x003e => (Key::KEY_DOT, true),       // >
+        0x003f => (Key::KEY_SLASH, true),     // ?
+        0x0040 => (Key::KEY_2, true),         // @
+        0x005b => (Key::KEY_LEFTBRACE, false),
+        0x005c => (Key::KEY_BACKSLASH, false),
+        0x005d => (Key::KEY_RIGHTBRACE, false),
+        0x005e => (Key::KEY_6, true),         // ^
+        0x005f => (Key::KEY_MINUS, true),     // _
+        0x0060 => (Key::KEY_GRAVE, false),
+        0x007b => (Key::KEY_LEFTBRACE, true), // {
+        0x007c => (Key::KEY_BACKSLASH, true), // |
+        0x007d => (Key::KEY_RIGHTBRACE, true),// }
+        0x007e => (Key::KEY_GRAVE, true),     // ~
+        0xff08 => (Key::KEY_BACKSPACE, false),
+        0xff09 => (Key::KEY_TAB, false),
+        0xff0d => (Key::KEY_ENTER, false),
+        0xff13 => (Key::KEY_PAUSE, false),
+        0xff14 => (Key::KEY_SCROLLLOCK, false),
+        0xff15 => (Key::KEY_SYSRQ, false),
+        0xff1b => (Key::KEY_ESC, false),
+        0xffff => (Key::KEY_DELETE, false),
+        0xff50 => (Key::KEY_HOME, false),
+        0xff51 => (Key::KEY_LEFT, false),
+        0xff52 => (Key::KEY_UP, false),
+        0xff53 => (Key::KEY_RIGHT, false),
+        0xff54 => (Key::KEY_DOWN, false),
+        0xff55 => (Key::KEY_PAGEUP, false),
+        0xff56 => (Key::KEY_PAGEDOWN, false),
+        0xff57 => (Key::KEY_END, false),
+        0xff63 => (Key::KEY_INSERT, false),
+        0xff67 => (Key::KEY_COMPOSE, false),
+        0xff7f => (Key::KEY_NUMLOCK, false),
+        0xff8d => (Key::KEY_KPENTER, false),
+        0xffaa => (Key::KEY_KPASTERISK, false),
+        0xffab => (Key::KEY_KPPLUS, false),
+        0xffac => (Key::KEY_KPCOMMA, false),
+        0xffad => (Key::KEY_KPMINUS, false),
+        0xffae => (Key::KEY_KPDOT, false),
+        0xffaf => (Key::KEY_KPSLASH, false),
+        0xffb0 => (Key::KEY_KP0, false),
+        0xffb1 => (Key::KEY_KP1, false),
+        0xffb2 => (Key::KEY_KP2, false),
+        0xffb3 => (Key::KEY_KP3, false),
+        0xffb4 => (Key::KEY_KP4, false),
+        0xffb5 => (Key::KEY_KP5, false),
+        0xffb6 => (Key::KEY_KP6, false),
+        0xffb7 => (Key::KEY_KP7, false),
+        0xffb8 => (Key::KEY_KP8, false),
+        0xffb9 => (Key::KEY_KP9, false),
+        0xffbd => (Key::KEY_KPEQUAL, false),
+        0xffbe => (Key::KEY_F1, false),
+        0xffbf => (Key::KEY_F2, false),
+        0xffc0 => (Key::KEY_F3, false),
+        0xffc1 => (Key::KEY_F4, false),
+        0xffc2 => (Key::KEY_F5, false),
+        0xffc3 => (Key::KEY_F6, false),
+        0xffc4 => (Key::KEY_F7, false),
+        0xffc5 => (Key::KEY_F8, false),
+        0xffc6 => (Key::KEY_F9, false),
+        0xffc7 => (Key::KEY_F10, false),
+        0xffc8 => (Key::KEY_F11, false),
+        0xffc9 => (Key::KEY_F12, false),
+        0xffca => (Key::KEY_F13, false),
+        0xffcb => (Key::KEY_F14, false),
+        0xffcc => (Key::KEY_F15, false),
+        0xffcd => (Key::KEY_F16, false),
+        0xffce => (Key::KEY_F17, false),
+        0xffcf => (Key::KEY_F18, false),
+        0xffd0 => (Key::KEY_F19, false),
+        0xffd1 => (Key::KEY_F20, false),
+        XK_SHIFT_L => (Key::KEY_LEFTSHIFT, false),
+        XK_SHIFT_R => (Key::KEY_RIGHTSHIFT, false),
+        XK_CONTROL_L => (Key::KEY_LEFTCTRL, false),
+        XK_CONTROL_R => (Key::KEY_RIGHTCTRL, false),
+        XK_CAPS_LOCK => (Key::KEY_CAPSLOCK, false),
+        XK_ALT_L | XK_META_L => (Key::KEY_LEFTALT, false),
+        XK_ALT_R | XK_META_R => (Key::KEY_RIGHTALT, false),
+        XK_SUPER_L => (Key::KEY_LEFTMETA, false),
+        XK_SUPER_R => (Key::KEY_RIGHTMETA, false),
         other => bail!("unsupported Wayland/evdev keysym 0x{other:x}"),
     };
-    Ok(key)
+    Ok(pair)
+}
+
+fn keysym_to_evdev_key(sym: u32) -> Result<Key> {
+    Ok(keysym_to_evdev_key_with_shift(sym)?.0)
 }
 
 fn char_to_evdev_key(ch: char) -> Result<(Key, bool)> {

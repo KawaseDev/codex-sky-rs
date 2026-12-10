@@ -70,7 +70,7 @@ pub trait DesktopClient {
     fn press_key(&mut self, input: PressKeyInput) -> Result<()>;
     fn key_down(&mut self, input: KeyDownInput) -> Result<()>;
     fn key_up(&mut self, input: KeyUpInput) -> Result<()>;
-    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<()>;
+    fn type_characters(&mut self, input: TypeCharactersInput) -> Result<usize>;
     fn type_text(&mut self, input: TypeTextInput) -> Result<()>;
     fn clipboard_read(&mut self, input: ClipboardReadInput) -> Result<ClipboardHandle>;
     fn clipboard_write(&mut self, input: ClipboardWriteInput) -> Result<()>;

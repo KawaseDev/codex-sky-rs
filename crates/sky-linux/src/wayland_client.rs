@@ -72,6 +72,7 @@ struct HyprCursorPos {
 /// Optional native Wayland / Hyprland backend (`--client wayland` or `--client auto`).
 pub struct WaylandClient {
     hypr_socket: Option<PathBuf>,
+    hypr_lua_ipc: Option<bool>,
     wayland_connected: bool,
     addr_to_id: HashMap<String, u32>,
     id_to_addr: HashMap<u32, String>,
@@ -101,6 +102,7 @@ impl WaylandClient {
 
         Ok(Self {
             hypr_socket,
+            hypr_lua_ipc: None,
             wayland_connected,
             addr_to_id: HashMap::new(),
             id_to_addr: HashMap::new(),
@@ -161,10 +163,52 @@ impl WaylandClient {
         Ok(Point { x: 0, y: 0 })
     }
 
+    fn hypr_dispatch_dual(&mut self, lua_cmd: &str, classic_cmd: &str) -> Result<()> {
+        let is_err = |r: &str| {
+            let t = r.trim();
+            t.starts_with("error:") || t.contains("syntax might need to be updated")
+        };
+
+        match self.hypr_lua_ipc {
+            Some(true) => {
+                let resp = self.hypr_ipc(lua_cmd)?;
+                if is_err(&resp) {
+                    bail!("Hyprland Lua IPC failed: {}", resp.trim());
+                }
+                return Ok(());
+            }
+            Some(false) => {
+                let resp = self.hypr_ipc(classic_cmd)?;
+                if is_err(&resp) {
+                    bail!("Hyprland IPC failed: {}", resp.trim());
+                }
+                return Ok(());
+            }
+            None => {}
+        }
+
+        // Probe Lua IPC first (Hyprland >= 0.60), then fall back to classic IPC.
+        if let Ok(resp) = self.hypr_ipc(lua_cmd)
+            && !is_err(&resp)
+        {
+            self.hypr_lua_ipc = Some(true);
+            return Ok(());
+        }
+        let resp = self.hypr_ipc(classic_cmd)?;
+        if is_err(&resp) {
+            bail!("Hyprland IPC failed: {}", resp.trim());
+        }
+        self.hypr_lua_ipc = Some(false);
+        Ok(())
+    }
+
     fn move_pointer_abs(&mut self, target: Point) -> Result<()> {
         if self.hypr_socket.is_some() {
-            let _ = self.hypr_ipc(&format!("dispatch movecursor {} {}", target.x, target.y));
-            return Ok(());
+            let lua = format!("dispatch hl.dsp.cursor.move({{x={}, y={}}})", target.x, target.y);
+            let classic = format!("dispatch movecursor {} {}", target.x, target.y);
+            if self.hypr_dispatch_dual(&lua, &classic).is_ok() {
+                return Ok(());
+            }
         }
         let cur = self.query_cursor_pos().unwrap_or(Point { x: 0, y: 0 });
         if let Some(ref mut dev) = self.uinput {
@@ -352,7 +396,9 @@ impl DesktopClient for WaylandClient {
             .get(&input.window.id)
             .cloned()
             .ok_or_else(|| anyhow!("window {} not found on Hyprland", input.window.id))?;
-        let _ = self.hypr_ipc(&format!("dispatch focuswindow address:{addr}"))?;
+        let lua = format!("dispatch hl.dsp.focus({{window=\"address:{addr}\"}})");
+        let classic = format!("dispatch focuswindow address:{addr}");
+        self.hypr_dispatch_dual(&lua, &classic)?;
         Ok(())
     }
 

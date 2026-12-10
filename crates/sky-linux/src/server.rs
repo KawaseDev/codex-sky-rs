@@ -21,7 +21,7 @@ fn parse_input<T: DeserializeOwned>(mut value: Value) -> Result<T> {
         value = Value::Object(serde_json::Map::new());
     }
     normalize_window_target(&mut value);
-    serde_json::from_value(value).context("invalid command input")
+    serde_json::from_value(value).context("failed to parse command input")
 }
 
 /// Dispatch a single command name + JSON payload against any `DesktopClient`.
@@ -48,7 +48,10 @@ pub fn dispatch_command(
         "get_window_state" => Ok(serde_json::to_value(
             client.get_window_state(parse_input(input)?)?,
         )?),
-        "perform_secondary_action" => client.perform_secondary_action(parse_input(input)?),
+        "perform_secondary_action" => {
+            client.perform_secondary_action(parse_input(input)?)?;
+            Ok(Value::Null)
+        }
         "click" => {
             client.click(parse_input(input)?)?;
             Ok(Value::Null)
@@ -193,9 +196,12 @@ mod tests {
         }
         fn perform_secondary_action(
             &mut self,
-            _input: PerformSecondaryActionInput,
-        ) -> Result<Value> {
-            Ok(serde_json::json!({ "performed": true }))
+            input: PerformSecondaryActionInput,
+        ) -> Result<()> {
+            if input.action.trim().is_empty() {
+                bail!("action name must not be empty");
+            }
+            Ok(())
         }
         fn click(&mut self, _input: ClickInput) -> Result<()> {
             Ok(())
@@ -286,5 +292,28 @@ mod tests {
             serde_json::from_str(std::str::from_utf8(&out).unwrap().trim()).unwrap();
         assert!(!resp.ok);
         assert!(resp.restart);
+    }
+
+    #[test]
+    fn perform_secondary_action_returns_null_and_rejects_empty_action() {
+        let mut client = MockClient {
+            fail_conn: false,
+            last_activated: None,
+        };
+        let out = dispatch_command(
+            &mut client,
+            "perform_secondary_action",
+            serde_json::json!({ "element_id": "atspi::1.1|/obj", "action": "expand", "window": { "id": 1 } }),
+        )
+        .unwrap();
+        assert_eq!(out, Value::Null);
+
+        let err = dispatch_command(
+            &mut client,
+            "perform_secondary_action",
+            serde_json::json!({ "element_id": "atspi::1.1|/obj", "action": "   ", "window": { "id": 1 } }),
+        )
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "action name must not be empty");
     }
 }

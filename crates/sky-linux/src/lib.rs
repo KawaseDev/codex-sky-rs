@@ -8,6 +8,7 @@ pub mod screenshot;
 pub mod server;
 pub mod virtual_cursor;
 pub mod wayland_client;
+pub mod wayland_cursor;
 pub mod x11_client;
 
 use std::time::Duration;
@@ -60,7 +61,7 @@ pub trait DesktopClient {
     fn perform_secondary_action(
         &mut self,
         input: PerformSecondaryActionInput,
-    ) -> Result<serde_json::Value>;
+    ) -> Result<()>;
     fn click(&mut self, input: ClickInput) -> Result<()>;
     fn move_cursor(&mut self, input: MoveInput) -> Result<()>;
     fn move_relative(&mut self, input: MoveRelativeInput) -> Result<()>;

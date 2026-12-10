@@ -434,11 +434,13 @@ Config path: `~/.config/Code/User/mcp.json` (user) or `.vscode/mcp.json` (worksp
 | Crate | Replaces | Binary | Responsibility |
 | :--- | :--- | :--- | :--- |
 | [`sky-protocol`](crates/sky-protocol) | Shared wire schemas | — | FullDesktop, Window, Window2, Window3, Desktop, `SkyServiceRequest`, `WireMedia`, `ServerErrorCode` (`-10000..-10020`) |
-| [`sky-linux`](crates/sky-linux) | `sky_linux_x64` | `sky_linux` (~3.7 MB) | Pure-Rust X11 (`XTEST`, `SendEvent`, `XComposite`, `XFixes`, 60 Hz virtual cursor), pure-Rust D-Bus + AT-SPI2, multi-format `INCR` + `SKYCLIP1` clipboard, exact 48&times;48 cursor PNG, Wayland/Hyprland backend |
+| [`sky-linux`](crates/sky-linux) | `sky_linux_x64` | `sky_linux` (~4.4 MB) | Pure-Rust X11 (`XTEST`, `SendEvent`, `XComposite`, `XFixes`, 240 Hz frosted-glass virtual cursor), pure-Rust D-Bus + AT-SPI2, multi-format `INCR` + `SKYCLIP1` clipboard, exact 48&times;48 cursor PNG, Wayland/Hyprland backend + `zwlr_layer_shell_v1` second-cursor overlay |
+| [`sky-mac`](crates/sky-mac) | `Codex Computer Use.app` (`SkyComputerUseService`) | `sky_mac` (~5.1 MB) | `CodexComputerUseIPC-5` 4-byte-LE JSON-RPC 2.0 daemon (`-10000..-10032`), 9-stage AX pipeline & diffing, 190+ `XKeysym` map, 5 s user-intervention debounce, 24 kHz WAV audio, embedded 45 `LensSequence` PNGs + 7 `AppInstructions` + `Appshot.wav`, macOS FFI |
+| [`sky-windows`](crates/sky-windows) | `codex-computer-use.exe` + `codex-computer-use-swift.exe` | `sky_windows` (~2.4 MB) | Window2 + Window3 (`window_protocol_version: 1`) + Full Desktop (`SKY_WINDOWS_FULL_DESKTOP=1`) NDJSON & 4-byte-LE native pipe server, 11-stage UIA pipeline/diffing/pagination, `CF_HTML`, DPI normalization, exact Direct2D cursor Bezier geometry, `appshot_wave.wav`, 24 kHz WASAPI WAV, Escape exit `130` |
 | [`sky-core`](crates/sky-core) | `@oai/sky` | — | `ActionSettler`, 0-based `ElementIds`, bottom-up AX tree pruning/formatting, PulseAudio/`ffmpeg` audio + `SKY_AUDIO_MODEL_ALLOWLIST`, `SkyLinuxTransport`, `MacSkyBackend`, `WindowsSkyBackend`, `SkyService` |
 | [`cua-core`](crates/cua-core) | `@oai/cua` | — | `TinySkyAlt`, serialized `BootstrapEmitter`, 7-step confirmation & CAPTCHA policy, Linux/Mac/Windows app bindings, `BrowserApi` + strict `parse_tab_mention`, `TinySkyVisionOnly`, 14 `tinysky-alt` docs |
-| [`node-repl`](crates/node-repl) | `node_repl` | `node_repl` (~11 MB) | MCP stdio server (`js`, `js_add_node_module_dir`, `js_reset`, `turn_ended`), all 9 exact JS worker assets, JSONL IPC, Unix socket `NativePipeBroker`, host services, in-process Rust `SkyService` |
-| [`cua-repl`](crates/cua-repl) | `@oai/cua-repl` | `cua_repl` (~655 KB) | Launcher + all 30 instruction files, `NODE_REPL_TOOL_OVERRIDES` / allowlist / banner synthesis, signal forwarding |
+| [`node-repl`](crates/node-repl) | `node_repl` | `node_repl` (~12 MB) | MCP stdio server (`js`, `js_add_node_module_dir`, `js_reset`, `turn_ended`), all 9 exact JS worker assets, JSONL IPC, Unix socket `NativePipeBroker`, host services, in-process Rust `SkyService` |
+| [`cua-repl`](crates/cua-repl) | `@oai/cua-repl` | `cua_repl` (~658 KB) | Launcher + all 30 instruction files, `NODE_REPL_TOOL_OVERRIDES` / allowlist / banner synthesis, signal forwarding |
 
 ---
 
@@ -517,9 +519,10 @@ OAI_SKY_LINUX_CLIENT=auto \
 
 ```bash
 cargo test --workspace
+python3 scripts/verify_parity.py
 ```
 
-All **122 unit & integration tests** pass across all 6 crates (`cua-core`, `cua-repl`, `node-repl`, `sky-core`, `sky-linux`, `sky-protocol`), including live Node.js `kernel.js`/`trusted-worker.js` protocol tests and dual standalone + upstream `@oai/cua` MCP end-to-end verification.
+All **168 unit & integration tests** pass across all **8 crates** (`sky-protocol`, `sky-linux`, `sky-mac`, `sky-windows`, `sky-core`, `cua-core`, `node-repl`, `cua-repl`), and `scripts/verify_parity.py` verifies byte-for-byte asset parity and 1:1 differential runtime parity directly against upstream `sky_linux_x64` with zero diffs.
 
 ---
 

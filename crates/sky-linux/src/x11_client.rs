@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use sky_protocol::{
@@ -21,31 +21,129 @@ use x11rb::protocol::xproto::{
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
 
-use crate::accessibility::{ActionDialog, AtSpiClient, snapshot_window_tree};
+use crate::accessibility::{AtSpiClient, snapshot_window_tree};
 use crate::apps;
 use crate::clipboard::{
-    ClipboardSnapshot, ClipboardState, SelectionReader, X11ClipboardLock,
-    acquire_clipboard_lock_window, intern_atom, release_clipboard_lock_window,
+    ClipboardSnapshot, ClipboardState, MAX_CLIPBOARD_HANDLES, ObservedClipboardOwner,
+    SelectionReader, acquire_clipboard_lock_window, clear_x11_clipboard_owner, intern_atom,
+    release_clipboard_lock_window,
 };
 use crate::keys::{
     KeyboardState, KeysymMap, XK_CONTROL_L, char_to_keysym, keysym_to_x11_mod_mask, parse_key_chord,
 };
 use crate::move_path::{STEP_INTERVAL, path_points};
-use crate::screenshot::{WindowBuffer, capture_x11_screenshot};
-use crate::virtual_cursor::{VIRTUAL_CURSOR_ATOM_NAME, VirtualCursor};
+use crate::screenshot::{VIRTUAL_CURSOR_ATOM_NAME, WindowBuffer, capture_x11_screenshot};
+use crate::virtual_cursor::VirtualCursor;
 use crate::{ClientConfig, DesktopClient};
 
 /// Exact interaction timings matching `sky_linux_x64`.
 pub const CLICK_HOLD_MS: u64 = 12;
-pub const MULTI_CLICK_DELAY_MS: u64 = 33;
+pub const MODIFIER_DELAY_MS: u64 = 33;
+pub const KEY_HOLD_MS: u64 = 33;
 pub const CHAR_DELAY_MS: u64 = 33;
 pub const SCROLL_DELAY_MS: u64 = 36;
-pub const DEFAULT_SCROLL_PIXELS: u16 = 100;
+pub const DEFAULT_SCROLL_PIXELS: u16 = 800;
 
 /// Compute exact scroll wheel tick count from requested pixels (`max(1, round(pixels / 100))`).
 pub fn scroll_ticks(pixels: Option<u16>) -> u32 {
     let px = pixels.unwrap_or(DEFAULT_SCROLL_PIXELS);
     (f64::from(px) / 100.0).round().max(1.0) as u32
+}
+
+/// Compute `press_key` hold duration in ms (`max(duration.unwrap_or(0), 33)`).
+pub fn press_key_hold_ms(duration: Option<u64>) -> u64 {
+    duration.unwrap_or(0).max(KEY_HOLD_MS)
+}
+
+/// Normalize an X11 `_NET_WM_WINDOW_TYPE_*` atom name into a lowercase window type string.
+pub fn normalize_window_type_atom(atom_name: &str) -> String {
+    atom_name
+        .strip_prefix("_NET_WM_WINDOW_TYPE_")
+        .unwrap_or(atom_name)
+        .to_ascii_lowercase()
+}
+
+/// Validate `ClickInput` with exact error messages matching `sky_linux_x64`.
+pub fn validate_click_input(input: &ClickInput) -> Result<()> {
+    if input.element_id.is_some() && input.window.is_none() {
+        bail!("element click requires window");
+    }
+    if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
+        bail!("provide element_id or x/y, not both");
+    }
+    if input.element_id.is_some()
+        && (input.click_count.unwrap_or(1) != 1
+            || matches!(input.mouse_button, Some(MouseButton::Middle))
+            || input.key.is_some()
+            || input.duration.is_some())
+    {
+        bail!(
+            "element click supports one left or right click without key or duration; use coordinates for other mouse options"
+        );
+    }
+    if input.window.is_some()
+        && input.element_id.is_none()
+        && input.x.is_none()
+        && input.y.is_none()
+    {
+        bail!("window click requires coordinates or an element");
+    }
+    if input.x.is_some() != input.y.is_some() {
+        bail!("coordinate click requires both x and y");
+    }
+    Ok(())
+}
+
+/// Validate `ScrollInput` with exact error messages matching `sky_linux_x64`.
+pub fn validate_scroll_input(input: &ScrollInput) -> Result<()> {
+    if input.pixels == Some(0) {
+        bail!("pixels must be non-zero");
+    }
+    if input.element_id.is_some() && input.window.is_none() {
+        bail!("element scroll requires window");
+    }
+    if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
+        bail!("provide element_id or x/y, not both");
+    }
+    if input.x.is_some() != input.y.is_some() {
+        bail!("x and y must be provided together");
+    }
+    Ok(())
+}
+
+/// Validate `TypeTextInput` with exact error messages matching `sky_linux_x64`.
+pub fn validate_type_text_input(input: &TypeTextInput) -> Result<()> {
+    if input.element_id.is_some() && input.window.is_none() {
+        bail!("element typing requires window");
+    }
+    Ok(())
+}
+
+/// Validate `PerformSecondaryActionInput` with exact error messages matching `sky_linux_x64`.
+pub fn validate_secondary_action_input(input: &PerformSecondaryActionInput) -> Result<()> {
+    if input.action.trim().is_empty() {
+        bail!("action name must not be empty");
+    }
+    Ok(())
+}
+
+/// Try invoking the primary AT-SPI action for an element click (`click`/`press`/`activate` for Left,
+/// `showcontextmenu` for Right). Returns `true` if an action succeeded.
+pub(crate) fn try_atspi_click(timeout: Duration, element_id: &str, button: MouseButton) -> bool {
+    let Ok(mut atspi) = AtSpiClient::connect(timeout) else {
+        return false;
+    };
+    let candidates: &[&str] = match button {
+        MouseButton::Left => &["click", "press", "activate"],
+        MouseButton::Right => &["showcontextmenu"],
+        MouseButton::Middle => &[],
+    };
+    for action in candidates {
+        if let Ok(true) = atspi.perform_action(element_id, action) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Detect fatal X11 connection/IO errors that require restarting the `sky_linux server` daemon.
@@ -87,11 +185,6 @@ struct Atoms {
     net_active_window: Atom,
     net_wm_name: Atom,
     net_wm_window_type: Atom,
-    net_wm_window_type_dialog: Atom,
-    net_wm_window_type_menu: Atom,
-    net_wm_window_type_popup_menu: Atom,
-    net_wm_window_type_dropdown_menu: Atom,
-    net_wm_window_type_tooltip: Atom,
     net_wm_window_type_dock: Atom,
     net_wm_window_type_desktop: Atom,
     net_wm_window_type_notification: Atom,
@@ -99,6 +192,8 @@ struct Atoms {
     net_wm_state_modal: Atom,
     net_wm_state_hidden: Atom,
     net_wm_pid: Atom,
+    gtk_application_id: Atom,
+    clipboard: Atom,
     virtual_cursor: Atom,
 }
 
@@ -110,14 +205,6 @@ impl Atoms {
             net_active_window: intern_atom(conn, "_NET_ACTIVE_WINDOW")?,
             net_wm_name: intern_atom(conn, "_NET_WM_NAME")?,
             net_wm_window_type: intern_atom(conn, "_NET_WM_WINDOW_TYPE")?,
-            net_wm_window_type_dialog: intern_atom(conn, "_NET_WM_WINDOW_TYPE_DIALOG")?,
-            net_wm_window_type_menu: intern_atom(conn, "_NET_WM_WINDOW_TYPE_MENU")?,
-            net_wm_window_type_popup_menu: intern_atom(conn, "_NET_WM_WINDOW_TYPE_POPUP_MENU")?,
-            net_wm_window_type_dropdown_menu: intern_atom(
-                conn,
-                "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU",
-            )?,
-            net_wm_window_type_tooltip: intern_atom(conn, "_NET_WM_WINDOW_TYPE_TOOLTIP")?,
             net_wm_window_type_dock: intern_atom(conn, "_NET_WM_WINDOW_TYPE_DOCK")?,
             net_wm_window_type_desktop: intern_atom(conn, "_NET_WM_WINDOW_TYPE_DESKTOP")?,
             net_wm_window_type_notification: intern_atom(
@@ -128,6 +215,8 @@ impl Atoms {
             net_wm_state_modal: intern_atom(conn, "_NET_WM_STATE_MODAL")?,
             net_wm_state_hidden: intern_atom(conn, "_NET_WM_STATE_HIDDEN")?,
             net_wm_pid: intern_atom(conn, "_NET_WM_PID")?,
+            gtk_application_id: intern_atom(conn, "_GTK_APPLICATION_ID")?,
+            clipboard: intern_atom(conn, "CLIPBOARD")?,
             virtual_cursor: intern_atom(conn, VIRTUAL_CURSOR_ATOM_NAME)?,
         })
     }
@@ -168,6 +257,8 @@ pub struct X11FullDesktopClient {
     clipboard: ClipboardState,
     bg_sessions: HashMap<u32, BackgroundSession>,
     virtual_cursor: Option<VirtualCursor>,
+    fg_button_pressed: bool,
+    last_fg_pos: Point,
     active_drag: bool,
     config: ClientConfig,
 }
@@ -179,7 +270,16 @@ impl X11FullDesktopClient {
         let root = conn.setup().roots[screen_num].root;
         let atoms = Atoms::intern(&conn)?;
         let keymap = KeysymMap::from_x11(&conn)?;
-        let virtual_cursor = VirtualCursor::start_if_enabled();
+        let virtual_cursor = VirtualCursor::new(screen_num);
+        let last_fg_pos = conn
+            .query_pointer(root)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map(|r| Point {
+                x: r.root_x,
+                y: r.root_y,
+            })
+            .unwrap_or(Point { x: 0, y: 0 });
 
         Ok(Self {
             conn,
@@ -191,9 +291,17 @@ impl X11FullDesktopClient {
             clipboard: ClipboardState::new(),
             bg_sessions: HashMap::new(),
             virtual_cursor,
+            fg_button_pressed: false,
+            last_fg_pos,
             active_drag: false,
             config,
         })
+    }
+
+    fn cancel_virtual_cursor(&self) {
+        if let Some(ref vc) = self.virtual_cursor {
+            vc.cancel();
+        }
     }
 
     fn ensure_bg_session(&mut self, window: u32) -> Result<&mut BackgroundSession> {
@@ -277,6 +385,19 @@ impl X11FullDesktopClient {
             .filter(|&w| w != 0)
     }
 
+    fn focused_window_id(&self) -> Option<u32> {
+        if let Some(active) = self.active_window_id() {
+            return Some(active);
+        }
+        let reply = self.conn.get_input_focus().ok()?.reply().ok()?;
+        let focus = reply.focus;
+        if focus == 0 || focus == 1 {
+            None
+        } else {
+            Some(focus)
+        }
+    }
+
     fn describe_window(&self, wid: u32, active_id: Option<u32>) -> Result<Option<Window>> {
         if wid == 0 || wid == self.root || self.is_virtual_cursor_window(wid) {
             return Ok(None);
@@ -307,19 +428,11 @@ impl X11FullDesktopClient {
             return Ok(None);
         }
 
-        let window_type = if types.contains(&self.atoms.net_wm_window_type_dialog) {
-            Some("dialog".to_string())
-        } else if types.contains(&self.atoms.net_wm_window_type_popup_menu) {
-            Some("popup_menu".to_string())
-        } else if types.contains(&self.atoms.net_wm_window_type_dropdown_menu) {
-            Some("dropdown_menu".to_string())
-        } else if types.contains(&self.atoms.net_wm_window_type_menu) {
-            Some("menu".to_string())
-        } else if types.contains(&self.atoms.net_wm_window_type_tooltip) {
-            Some("tooltip".to_string())
-        } else {
-            None
-        };
+        let window_type = types.first().and_then(|&atom| {
+            let reply = self.conn.get_atom_name(atom).ok()?.reply().ok()?;
+            let name = String::from_utf8_lossy(&reply.name);
+            Some(normalize_window_type_atom(&name))
+        });
 
         let Ok(geom) = self.conn.get_geometry(wid)?.reply() else {
             return Ok(None);
@@ -338,7 +451,12 @@ impl X11FullDesktopClient {
                     .ok()
                     .flatten()
             });
-        let app = self.get_wm_class(wid).unwrap_or_default();
+        let app = self
+            .get_property_string(wid, self.atoms.gtk_application_id)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| self.get_wm_class(wid).unwrap_or_default());
 
         Ok(Some(Window {
             id: wid,
@@ -370,7 +488,7 @@ impl X11FullDesktopClient {
         Ok((trans.dst_x, trans.dst_y))
     }
 
-    fn raw_move_foreground(&self, pt: Point) -> Result<()> {
+    fn raw_move_foreground(&mut self, pt: Point) -> Result<()> {
         self.conn.xtest_fake_input(
             MOTION_NOTIFY_EVENT,
             0,
@@ -381,10 +499,14 @@ impl X11FullDesktopClient {
             0,
         )?;
         self.conn.flush()?;
+        self.last_fg_pos = pt;
+        if let Some(ref vc) = self.virtual_cursor {
+            vc.report_desktop_pointer(None, pt, self.fg_button_pressed);
+        }
         Ok(())
     }
 
-    fn raw_button_foreground(&self, button: u8, pressed: bool) -> Result<()> {
+    fn raw_button_foreground(&mut self, button: u8, pressed: bool) -> Result<()> {
         let ev_type = if pressed {
             BUTTON_PRESS_EVENT
         } else {
@@ -393,6 +515,18 @@ impl X11FullDesktopClient {
         self.conn
             .xtest_fake_input(ev_type, button, x11rb::CURRENT_TIME, self.root, 0, 0, 0)?;
         self.conn.flush()?;
+        if button <= 3 {
+            self.fg_button_pressed = pressed;
+            let pt = self.query_pointer_root().unwrap_or(self.last_fg_pos);
+            self.last_fg_pos = pt;
+            if let Some(ref vc) = self.virtual_cursor {
+                vc.set_pressed(pressed);
+                vc.report_desktop_pointer(None, pt, pressed);
+                if pressed {
+                    vc.click_pulse(pt);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -435,10 +569,6 @@ impl X11FullDesktopClient {
         self.conn
             .send_event(true, window, EventMask::POINTER_MOTION, ev)?;
         self.conn.flush()?;
-
-        if let Some(ref vc) = self.virtual_cursor {
-            vc.move_to(root_x, root_y);
-        }
         Ok(())
     }
 
@@ -470,8 +600,14 @@ impl X11FullDesktopClient {
             };
             self.conn
                 .send_event(true, window, EventMask::BUTTON_PRESS, ev)?;
-            if let Some(ref vc) = self.virtual_cursor {
-                vc.click_pulse();
+            if button <= 3
+                && let Some(ref vc) = self.virtual_cursor
+            {
+                vc.set_pressed(true);
+                vc.click_pulse(Point {
+                    x: root_x,
+                    y: root_y,
+                });
             }
         } else {
             let ev = ButtonReleaseEvent {
@@ -491,6 +627,11 @@ impl X11FullDesktopClient {
             };
             self.conn
                 .send_event(true, window, EventMask::BUTTON_RELEASE, ev)?;
+            if button <= 3
+                && let Some(ref vc) = self.virtual_cursor
+            {
+                vc.set_pressed(false);
+            }
         }
         self.conn.flush()?;
         Ok(())
@@ -548,28 +689,46 @@ impl X11FullDesktopClient {
     }
 
     fn smooth_move(&mut self, window: Option<u32>, end: Point) -> Result<()> {
-        let start = if let Some(wid) = window {
-            let session = self.ensure_bg_session(wid)?;
-            Point {
-                x: session.cursor_x,
-                y: session.cursor_y,
-            }
-        } else {
-            self.query_pointer_root()?
-        };
-
-        let pts = path_points(start, end);
-        for (idx, pt) in pts.iter().enumerate() {
+        let res = (|| -> Result<()> {
             if let Some(wid) = window {
-                self.raw_move_background(wid, *pt)?;
+                let (ox, oy) = self.window_origin(wid)?;
+                let start = {
+                    let session = self.ensure_bg_session(wid)?;
+                    Point {
+                        x: session.cursor_x,
+                        y: session.cursor_y,
+                    }
+                };
+                let desktop_end = Point {
+                    x: ox.saturating_add(end.x),
+                    y: oy.saturating_add(end.y),
+                };
+                if let Some(ref vc) = self.virtual_cursor {
+                    vc.move_to_and_wait(Some(wid), desktop_end);
+                }
+                let pts = path_points(start, end);
+                for (idx, pt) in pts.iter().enumerate() {
+                    self.raw_move_background(wid, *pt)?;
+                    if idx + 1 < pts.len() {
+                        std::thread::sleep(STEP_INTERVAL);
+                    }
+                }
             } else {
-                self.raw_move_foreground(*pt)?;
+                let start = self.query_pointer_root()?;
+                let pts = path_points(start, end);
+                for (idx, pt) in pts.iter().enumerate() {
+                    self.raw_move_foreground(*pt)?;
+                    if idx + 1 < pts.len() {
+                        std::thread::sleep(STEP_INTERVAL);
+                    }
+                }
             }
-            if idx + 1 < pts.len() {
-                std::thread::sleep(STEP_INTERVAL);
-            }
+            Ok(())
+        })();
+        if res.is_err() {
+            self.cancel_virtual_cursor();
         }
-        Ok(())
+        res
     }
 
     fn resolve_chord_keycodes(&self, chord: &str) -> Result<Vec<(u8, u16)>> {
@@ -594,7 +753,7 @@ impl X11FullDesktopClient {
     where
         F: FnOnce(&mut Self) -> Result<()>,
     {
-        let Some(chord_str) = chord else {
+        let Some(chord_str) = chord.filter(|s| !s.trim().is_empty()) else {
             return f(self);
         };
         let codes = self.resolve_chord_keycodes(chord_str)?;
@@ -611,6 +770,10 @@ impl X11FullDesktopClient {
                 self.raw_key_foreground(kc, true)?;
             }
             pressed.push((kc, mod_bit));
+        }
+
+        if !pressed.is_empty() {
+            std::thread::sleep(Duration::from_millis(MODIFIER_DELAY_MS));
         }
 
         let res = f(self);
@@ -647,19 +810,45 @@ impl X11FullDesktopClient {
     }
 
     fn find_focused_modal(&self, parent: &Window, all_windows: &[Window]) -> Option<Window> {
-        // Check for a focused modal or transient dialog belonging to the same app
-        all_windows
+        let focused_id = self.focused_window_id()?;
+        if focused_id == parent.id || focused_id == self.root {
+            return None;
+        }
+        // WM_TRANSIENT_FOR is ICCCM atom 68 (`AtomEnum::WM_TRANSIENT_FOR`).
+        let transient_for = self
+            .get_property_u32_list(focused_id, AtomEnum::WM_TRANSIENT_FOR.into())
+            .ok()?
+            .into_iter()
+            .next()?;
+        if transient_for != parent.id {
+            return None;
+        }
+        let modal_win = all_windows
             .iter()
-            .find(|w| {
-                w.id != parent.id
-                    && w.focused
-                    && (w.modal || w.window_type.as_deref() == Some("dialog"))
-                    && w.app == parent.app
-            })
+            .find(|w| w.id == focused_id)
             .cloned()
+            .or_else(|| self.describe_window(focused_id, Some(focused_id)).ok().flatten())?;
+        if modal_win.modal {
+            Some(modal_win)
+        } else {
+            None
+        }
     }
 
-    fn try_verified_paste(&mut self, text: &str, window: Option<u32>) -> Result<()> {
+    fn restore_saved_clipboard(&mut self, saved: &ClipboardSnapshot) {
+        if !saved.formats.is_empty() {
+            let _ = self.clipboard.spawn_owner(saved);
+        } else {
+            self.clipboard.stop_owner();
+            let _ = clear_x11_clipboard_owner(&self.conn);
+        }
+    }
+
+    /// Temporarily own X11 `CLIPBOARD` with `text`, send `ctrl+v`, wait briefly for the target
+    /// to read the clipboard, and restore prior clipboard contents.
+    ///
+    /// Returns `Ok(true)` if the target client actually requested clipboard data formats.
+    fn try_verified_paste(&mut self, text: &str, window: Option<u32>) -> Result<bool> {
         let lock_win =
             acquire_clipboard_lock_window(&self.conn, self.screen_num, self.config.timeout)?;
         let saved = SelectionReader::new(&self.conn, self.screen_num)
@@ -667,24 +856,22 @@ impl X11FullDesktopClient {
             .unwrap_or_default();
 
         let paste_snap = ClipboardSnapshot::from_utf8_text(text);
-        let paste_res = self.clipboard.spawn_owner(&paste_snap).and_then(|()| {
-            std::thread::sleep(Duration::from_millis(40));
-            // Send Ctrl+V
-            let res = self.press_key(PressKeyInput {
+        let paste_res = (|| -> Result<bool> {
+            let owner = ObservedClipboardOwner::spawn(paste_snap)?;
+            self.press_key(PressKeyInput {
                 key: "ctrl+v".to_string(),
                 duration: None,
                 window: window.map(|id| sky_protocol::Target { id }),
-            });
-            std::thread::sleep(Duration::from_millis(60));
-            res
-        });
+            })?;
+            let read_observed = owner.wait_for_read(Duration::from_millis(250));
+            if read_observed {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            drop(owner);
+            Ok(read_observed)
+        })();
 
-        // Restore previous clipboard content
-        if !saved.formats.is_empty() {
-            let _ = self.clipboard.spawn_owner(&saved);
-        } else {
-            self.clipboard.stop_owner();
-        }
+        self.restore_saved_clipboard(&saved);
         release_clipboard_lock_window(&self.conn, lock_win);
 
         paste_res
@@ -761,19 +948,12 @@ impl DesktopClient for X11FullDesktopClient {
 
     fn get_screenshot(&mut self, input: GetScreenshotInput) -> Result<ScreenshotRef> {
         let target_wid = input.window.map(|t| t.id);
-        let override_pos = target_wid.and_then(|wid| {
-            self.bg_sessions.get(&wid).and_then(|s| {
-                self.window_origin(wid)
-                    .ok()
-                    .map(|(ox, oy)| (i32::from(ox) + i32::from(s.cursor_x), i32::from(oy) + i32::from(s.cursor_y)))
-            })
-        });
         capture_x11_screenshot(
             &self.conn,
             self.screen_num,
             target_wid,
             self.config.mouse_size_px,
-            override_pos,
+            None,
         )
     }
 
@@ -798,9 +978,9 @@ impl DesktopClient for X11FullDesktopClient {
                 .ok_or_else(|| anyhow!("no active window found"))?
         };
 
-        let focused_modal = self.find_focused_modal(&base_window, &all_windows);
+        let mut focused_modal = self.find_focused_modal(&base_window, &all_windows);
         let effective_window = if input.follow_focused_modal.unwrap_or(false) {
-            focused_modal.clone().unwrap_or_else(|| base_window.clone())
+            focused_modal.take().unwrap_or_else(|| base_window.clone())
         } else {
             base_window.clone()
         };
@@ -814,7 +994,7 @@ impl DesktopClient for X11FullDesktopClient {
         );
 
         let mut screenshots = Vec::new();
-        if input.include_screenshot.unwrap_or(false) {
+        if input.include_screenshot.unwrap_or(true) {
             let shot = self.get_screenshot(GetScreenshotInput {
                 window: Some(effective_window.target()),
             })?;
@@ -830,52 +1010,35 @@ impl DesktopClient for X11FullDesktopClient {
         })
     }
 
-    fn perform_secondary_action(
-        &mut self,
-        input: PerformSecondaryActionInput,
-    ) -> Result<serde_json::Value> {
-        let before_ids: HashSet<u32> = self
-            .list_windows()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| w.id)
-            .collect();
-
+    fn perform_secondary_action(&mut self, input: PerformSecondaryActionInput) -> Result<()> {
+        validate_secondary_action_input(&input)?;
+        let action = input.action.trim();
         let mut atspi = AtSpiClient::connect(self.config.timeout)?;
-        let performed = atspi.perform_action(&input.element_id, &input.action)?;
-
-        // Brief settle to detect if performing the secondary action opened a modal/dialog
-        std::thread::sleep(Duration::from_millis(80));
-        let after_windows = self.list_windows().unwrap_or_default();
-        let dialog = after_windows.into_iter().find(|w| {
-            !before_ids.contains(&w.id)
-                && (w.modal || w.window_type.as_deref() == Some("dialog") || w.focused)
-        });
-
-        let mut out = serde_json::Map::new();
-        out.insert("performed".to_string(), serde_json::Value::Bool(performed));
-        if let Some(win) = dialog {
-            out.insert(
-                "dialog".to_string(),
-                serde_json::to_value(ActionDialog { window: win })?,
+        let performed = atspi.perform_action(&input.element_id, action)?;
+        if !performed {
+            bail!(
+                "action '{action}' failed on element {}",
+                input.element_id
             );
         }
-        Ok(serde_json::Value::Object(out))
+        Ok(())
     }
 
     fn click(&mut self, input: ClickInput) -> Result<()> {
-        if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
-            bail!("click cannot specify both element_id and x/y coordinates");
-        }
-        if input.x.is_some() != input.y.is_some() {
-            bail!("click requires both x and y when specifying coordinates");
-        }
+        validate_click_input(&input)?;
         let click_count = input.click_count.unwrap_or(1);
         if click_count == 0 {
-            bail!("click_count must be at least 1");
+            return Ok(());
         }
 
-        let button = input.mouse_button.unwrap_or(MouseButton::Left).x11_button();
+        let btn_enum = input.mouse_button.unwrap_or(MouseButton::Left);
+        if let Some(ref elem_id) = input.element_id
+            && try_atspi_click(self.config.timeout, elem_id, btn_enum)
+        {
+            return Ok(());
+        }
+
+        let button = btn_enum.x11_button();
         let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
         let window = input.window.map(|t| t.id);
 
@@ -888,11 +1051,11 @@ impl DesktopClient for X11FullDesktopClient {
         };
 
         let key = input.key.clone();
-        self.with_held_chord(key.as_deref(), window, |this| {
+        let res = self.with_held_chord(key.as_deref(), window, |this| {
             if let Some(pt) = target_pt {
                 this.smooth_move(window, pt)?;
             }
-            for i in 0..click_count {
+            for _ in 0..click_count {
                 if let Some(wid) = window {
                     this.raw_button_background(wid, button, true)?;
                     std::thread::sleep(Duration::from_millis(hold_ms));
@@ -902,12 +1065,13 @@ impl DesktopClient for X11FullDesktopClient {
                     std::thread::sleep(Duration::from_millis(hold_ms));
                     this.raw_button_foreground(button, false)?;
                 }
-                if i + 1 < click_count {
-                    std::thread::sleep(Duration::from_millis(MULTI_CLICK_DELAY_MS));
-                }
             }
             Ok(())
-        })
+        });
+        if res.is_err() {
+            self.cancel_virtual_cursor();
+        }
+        res
     }
 
     fn move_cursor(&mut self, input: MoveInput) -> Result<()> {
@@ -941,13 +1105,13 @@ impl DesktopClient for X11FullDesktopClient {
 
     fn drag(&mut self, input: DragInput) -> Result<()> {
         if input.path.len() < 2 {
-            bail!("drag requires a path with at least 2 points");
+            bail!("drag path must contain at least two points");
         }
         let window = input.window.map(|t| t.id);
         let key = input.key.clone();
         let path = input.path;
 
-        self.with_held_chord(key.as_deref(), window, |this| {
+        let res = self.with_held_chord(key.as_deref(), window, |this| {
             this.smooth_move(window, path[0])?;
             let btn = MouseButton::Left.x11_button();
             if let Some(wid) = window {
@@ -971,12 +1135,16 @@ impl DesktopClient for X11FullDesktopClient {
                 this.raw_button_foreground(btn, false)
             };
             move_res.and(rel_res)
-        })
+        });
+        if res.is_err() {
+            self.cancel_virtual_cursor();
+        }
+        res
     }
 
     fn drag_handle(&mut self, input: DragHandleInput) -> Result<()> {
         let btn = MouseButton::Left.x11_button();
-        match input {
+        let res = match input {
             DragHandleInput::Start { x, y } => {
                 if self.active_drag {
                     bail!("drag_handle already active");
@@ -1003,22 +1171,31 @@ impl DesktopClient for X11FullDesktopClient {
                 self.raw_button_foreground(btn, false)?;
                 Ok(())
             }
+        };
+        if res.is_err() {
+            self.cancel_virtual_cursor();
         }
+        res
     }
 
     fn scroll(&mut self, input: ScrollInput) -> Result<()> {
-        if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
-            bail!("scroll cannot specify both element_id and x/y coordinates");
-        }
-        if input.x.is_some() != input.y.is_some() {
-            bail!("scroll requires both x and y when specifying coordinates");
-        }
+        validate_scroll_input(&input)?;
 
         let window = input.window.map(|t| t.id);
         let target_pt = if let Some(ref elem_id) = input.element_id {
             Some(self.resolve_element_point(elem_id, window)?)
         } else if let (Some(x), Some(y)) = (input.x, input.y) {
             Some(Point { x, y })
+        } else if let Some(wid) = window {
+            let geom = self
+                .conn
+                .get_geometry(wid)?
+                .reply()
+                .with_context(|| format!("window {wid} not found"))?;
+            Some(Point {
+                x: (geom.width / 2) as i16,
+                y: (geom.height / 2) as i16,
+            })
         } else {
             None
         };
@@ -1027,7 +1204,7 @@ impl DesktopClient for X11FullDesktopClient {
         let button = input.direction.x11_button();
         let key = input.key.clone();
 
-        self.with_held_chord(key.as_deref(), window, |this| {
+        let res = self.with_held_chord(key.as_deref(), window, |this| {
             if let Some(pt) = target_pt {
                 this.smooth_move(window, pt)?;
             }
@@ -1044,13 +1221,17 @@ impl DesktopClient for X11FullDesktopClient {
                 }
             }
             Ok(())
-        })
+        });
+        if res.is_err() {
+            self.cancel_virtual_cursor();
+        }
+        res
     }
 
     fn press_key(&mut self, input: PressKeyInput) -> Result<()> {
         let window = input.window.map(|t| t.id);
         let codes = self.resolve_chord_keycodes(&input.key)?;
-        let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
+        let hold_ms = press_key_hold_ms(input.duration);
 
         for &(kc, mod_bit) in &codes {
             if let Some(wid) = window {
@@ -1136,11 +1317,11 @@ impl DesktopClient for X11FullDesktopClient {
 
                 if let Some(wid) = window {
                     self.raw_key_background(wid, resolved.keycode, true)?;
-                    std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                    std::thread::sleep(Duration::from_millis(KEY_HOLD_MS));
                     self.raw_key_background(wid, resolved.keycode, false)?;
                 } else {
                     self.raw_key_foreground(resolved.keycode, true)?;
-                    std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                    std::thread::sleep(Duration::from_millis(KEY_HOLD_MS));
                     self.raw_key_foreground(resolved.keycode, false)?;
                 }
 
@@ -1159,7 +1340,7 @@ impl DesktopClient for X11FullDesktopClient {
             } else {
                 // Non-keymap Unicode character: paste single character safely
                 let single = ch.to_string();
-                self.try_verified_paste(&single, window)?;
+                let _ = self.try_verified_paste(&single, window)?;
             }
 
             if idx + 1 < chars.len() {
@@ -1170,6 +1351,7 @@ impl DesktopClient for X11FullDesktopClient {
     }
 
     fn type_text(&mut self, input: TypeTextInput) -> Result<()> {
+        validate_type_text_input(&input)?;
         let window = input.window.map(|t| t.id);
 
         if let Some(ref elem_id) = input.element_id {
@@ -1202,19 +1384,29 @@ impl DesktopClient for X11FullDesktopClient {
                 && let Ok(mut atspi) = AtSpiClient::connect(self.config.timeout)
             {
                 let before = atspi.read_element_text(elem_id).ok();
-                if self.try_verified_paste(&input.text, window).is_ok() {
-                    let after = atspi.read_element_text(elem_id).ok();
+                let observed_read = self.try_verified_paste(&input.text, window)?;
+                let after = atspi.read_element_text(elem_id).ok();
+                if before.is_some() && after.is_some() {
                     if before != after || after.as_deref().is_some_and(|a| a.contains(&input.text))
                     {
                         return Ok(());
                     }
+                    bail!("paste into element {elem_id} did not change element text");
                 }
-            } else if self.try_verified_paste(&input.text, window).is_ok() {
+                if observed_read {
+                    return Ok(());
+                }
+                bail!("paste delivery into element {elem_id} could not be verified");
+            }
+
+            let observed_read = self.try_verified_paste(&input.text, window)?;
+            if observed_read {
                 return Ok(());
             }
+            bail!("paste delivery could not be verified: target did not read clipboard");
         }
 
-        // Fallback: literal character typing
+        // Fallback (when paste was not dispatched): literal character typing
         self.type_characters(TypeCharactersInput {
             text: input.text,
             window: input.window,
@@ -1222,18 +1414,79 @@ impl DesktopClient for X11FullDesktopClient {
         .map(|_| ())
     }
 
-    fn clipboard_read(&mut self, _input: ClipboardReadInput) -> Result<ClipboardHandle> {
-        let _lock = X11ClipboardLock::acquire(&self.conn, self.screen_num, self.config.timeout)?;
-        let reader = SelectionReader::new(&self.conn, self.screen_num)?;
-        let snapshot = reader.read_all(self.config.timeout)?;
-        self.clipboard.insert(snapshot)
+    fn clipboard_read(&mut self, input: ClipboardReadInput) -> Result<ClipboardHandle> {
+        if self.clipboard.len() >= MAX_CLIPBOARD_HANDLES {
+            bail!("too many clipboard handles; release unused handles");
+        }
+        let lock_win =
+            acquire_clipboard_lock_window(&self.conn, self.screen_num, self.config.timeout)?;
+        let saved = SelectionReader::new(&self.conn, self.screen_num)
+            .and_then(|reader| reader.read_all(Duration::from_secs(2)))
+            .unwrap_or_default();
+
+        let captured_res = (|| -> Result<ClipboardSnapshot> {
+            let _ = clear_x11_clipboard_owner(&self.conn);
+            self.press_key(PressKeyInput {
+                key: "ctrl+c".to_string(),
+                duration: None,
+                window: input.window,
+            })?;
+
+            // Poll briefly until target claims X11 CLIPBOARD ownership
+            let deadline = Instant::now() + Duration::from_millis(450);
+            let mut claimed = false;
+            while Instant::now() < deadline {
+                let owner = self
+                    .conn
+                    .get_selection_owner(self.atoms.clipboard)?
+                    .reply()?
+                    .owner;
+                if owner != x11rb::NONE {
+                    claimed = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if claimed {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+
+            let reader = SelectionReader::new(&self.conn, self.screen_num)?;
+            reader.read_all(self.config.timeout)
+        })();
+
+        self.restore_saved_clipboard(&saved);
+        release_clipboard_lock_window(&self.conn, lock_win);
+
+        let captured = captured_res?;
+        self.clipboard.insert(captured)
     }
 
     fn clipboard_write(&mut self, input: ClipboardWriteInput) -> Result<()> {
-        let _lock = X11ClipboardLock::acquire(&self.conn, self.screen_num, self.config.timeout)?;
         let snapshot = self.clipboard.get(&input.handle)?.clone();
-        self.clipboard.spawn_owner(&snapshot)?;
-        Ok(())
+        let lock_win =
+            acquire_clipboard_lock_window(&self.conn, self.screen_num, self.config.timeout)?;
+        let saved = SelectionReader::new(&self.conn, self.screen_num)
+            .and_then(|reader| reader.read_all(Duration::from_secs(2)))
+            .unwrap_or_default();
+
+        let write_res = (|| -> Result<()> {
+            let owner = ObservedClipboardOwner::spawn(snapshot)?;
+            self.press_key(PressKeyInput {
+                key: "ctrl+v".to_string(),
+                duration: None,
+                window: input.window,
+            })?;
+            let _ = owner.wait_for_read(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(owner);
+            Ok(())
+        })();
+
+        self.restore_saved_clipboard(&saved);
+        release_clipboard_lock_window(&self.conn, lock_win);
+
+        write_res
     }
 
     fn clipboard_release(&mut self, input: ClipboardReleaseInput) -> Result<()> {
@@ -1275,15 +1528,163 @@ impl Drop for X11FullDesktopClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sky_protocol::{Direction, Target};
 
     #[test]
     fn scroll_ticks_matches_rounding_formula() {
-        assert_eq!(scroll_ticks(None), 1);
-        assert_eq!(scroll_ticks(Some(0)), 1);
+        assert_eq!(DEFAULT_SCROLL_PIXELS, 800);
+        assert_eq!(scroll_ticks(None), 8);
         assert_eq!(scroll_ticks(Some(50)), 1);
         assert_eq!(scroll_ticks(Some(149)), 1);
         assert_eq!(scroll_ticks(Some(150)), 2);
         assert_eq!(scroll_ticks(Some(350)), 4);
+        assert_eq!(scroll_ticks(Some(800)), 8);
+    }
+
+    #[test]
+    fn click_validation_matches_exact_error_strings() {
+        let err = validate_click_input(&ClickInput {
+            element_id: Some("atspi::1.1|/obj".into()),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "element click requires window");
+
+        let err = validate_click_input(&ClickInput {
+            element_id: Some("atspi::1.1|/obj".into()),
+            x: Some(10),
+            y: Some(20),
+            window: Some(Target { id: 1 }),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "provide element_id or x/y, not both");
+
+        let err = validate_click_input(&ClickInput {
+            element_id: Some("atspi::1.1|/obj".into()),
+            window: Some(Target { id: 1 }),
+            mouse_button: Some(MouseButton::Middle),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "element click supports one left or right click without key or duration; use coordinates for other mouse options"
+        );
+
+        let err = validate_click_input(&ClickInput {
+            element_id: Some("atspi::1.1|/obj".into()),
+            window: Some(Target { id: 1 }),
+            click_count: Some(2),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "element click supports one left or right click without key or duration; use coordinates for other mouse options"
+        );
+
+        let err = validate_click_input(&ClickInput {
+            window: Some(Target { id: 1 }),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "window click requires coordinates or an element"
+        );
+
+        let err = validate_click_input(&ClickInput {
+            x: Some(10),
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "coordinate click requires both x and y");
+
+        // click_count = 0 coordinate click passes validation (no-op at runtime)
+        assert!(
+            validate_click_input(&ClickInput {
+                x: Some(10),
+                y: Some(20),
+                click_count: Some(0),
+                ..Default::default()
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn scroll_and_type_and_action_validations_match_exact_error_strings() {
+        let err = validate_scroll_input(&ScrollInput {
+            direction: Direction::Down,
+            pixels: Some(0),
+            x: None,
+            y: None,
+            element_id: None,
+            key: None,
+            window: None,
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "pixels must be non-zero");
+
+        let err = validate_scroll_input(&ScrollInput {
+            direction: Direction::Down,
+            pixels: None,
+            x: None,
+            y: None,
+            element_id: Some("atspi::1.1|/obj".into()),
+            key: None,
+            window: None,
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "element scroll requires window");
+
+        let err = validate_scroll_input(&ScrollInput {
+            direction: Direction::Down,
+            pixels: None,
+            x: Some(10),
+            y: None,
+            element_id: None,
+            key: None,
+            window: None,
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "x and y must be provided together");
+
+        let err = validate_type_text_input(&TypeTextInput {
+            text: "hi".into(),
+            element_id: Some("atspi::1.1|/obj".into()),
+            window: None,
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "element typing requires window");
+
+        let err = validate_secondary_action_input(&PerformSecondaryActionInput {
+            element_id: "atspi::1.1|/obj".into(),
+            action: "   ".into(),
+            window: Target { id: 1 },
+        })
+        .unwrap_err();
+        assert_eq!(format!("{err:#}"), "action name must not be empty");
+    }
+
+    #[test]
+    fn timing_and_window_type_helpers_match_parity() {
+        assert_eq!(press_key_hold_ms(None), 33);
+        assert_eq!(press_key_hold_ms(Some(10)), 33);
+        assert_eq!(press_key_hold_ms(Some(120)), 120);
+        assert_eq!(
+            normalize_window_type_atom("_NET_WM_WINDOW_TYPE_NORMAL"),
+            "normal"
+        );
+        assert_eq!(
+            normalize_window_type_atom("_NET_WM_WINDOW_TYPE_DIALOG"),
+            "dialog"
+        );
+        assert_eq!(
+            normalize_window_type_atom("_NET_WM_WINDOW_TYPE_POPUP_MENU"),
+            "popup_menu"
+        );
     }
 
     #[test]

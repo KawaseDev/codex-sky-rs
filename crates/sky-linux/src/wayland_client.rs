@@ -1,10 +1,10 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use evdev::uinput::{VirtualDevice, VirtualDeviceBuilder};
@@ -20,9 +20,9 @@ use sky_protocol::{
 };
 use wayland_client::Connection as WaylandConnection;
 
-use crate::accessibility::{ActionDialog, AtSpiClient, snapshot_window_tree};
+use crate::accessibility::{AtSpiClient, snapshot_window_tree};
 use crate::apps;
-use crate::clipboard::{ClipboardFormat, ClipboardSnapshot, ClipboardState};
+use crate::clipboard::{ClipboardFormat, ClipboardSnapshot, ClipboardState, MAX_CLIPBOARD_HANDLES};
 use crate::keys::{
     KeyboardState, XK_ALT_L, XK_ALT_R, XK_CAPS_LOCK, XK_CONTROL_L, XK_CONTROL_R, XK_META_L,
     XK_META_R, XK_SHIFT_L, XK_SHIFT_R, XK_SUPER_L, XK_SUPER_R, parse_key_chord,
@@ -31,8 +31,11 @@ use crate::move_path::{STEP_INTERVAL, path_points};
 use crate::screenshot::{
     composite_rgba_over_rgb, render_mouse_pointer, write_temp_jpeg,
 };
+use crate::wayland_cursor::WaylandVirtualCursor;
 use crate::x11_client::{
-    CHAR_DELAY_MS, CLICK_HOLD_MS, MULTI_CLICK_DELAY_MS, SCROLL_DELAY_MS, scroll_ticks,
+    CHAR_DELAY_MS, CLICK_HOLD_MS, KEY_HOLD_MS, MODIFIER_DELAY_MS, SCROLL_DELAY_MS,
+    press_key_hold_ms, scroll_ticks, try_atspi_click, validate_click_input, validate_scroll_input,
+    validate_secondary_action_input, validate_type_text_input,
 };
 use crate::{ClientConfig, DesktopClient};
 
@@ -77,10 +80,13 @@ pub struct WaylandClient {
     addr_to_id: HashMap<String, u32>,
     id_to_addr: HashMap<u32, String>,
     id_to_pid: HashMap<u32, u32>,
+    id_to_floating: HashMap<u32, bool>,
     uinput: Option<VirtualDevice>,
     keyboard: KeyboardState,
     clipboard: ClipboardState,
+    virtual_cursor: Option<WaylandVirtualCursor>,
     active_drag: Option<Point>,
+    drag_saved_cursor: Option<Point>,
     config: ClientConfig,
 }
 
@@ -100,6 +106,8 @@ impl WaylandClient {
             std::thread::sleep(Duration::from_millis(120));
         }
 
+        let virtual_cursor = WaylandVirtualCursor::new();
+
         Ok(Self {
             hypr_socket,
             hypr_lua_ipc: None,
@@ -107,10 +115,13 @@ impl WaylandClient {
             addr_to_id: HashMap::new(),
             id_to_addr: HashMap::new(),
             id_to_pid: HashMap::new(),
+            id_to_floating: HashMap::new(),
             uinput,
             keyboard: KeyboardState::new(),
             clipboard: ClipboardState::new(),
+            virtual_cursor,
             active_drag: None,
+            drag_saved_cursor: None,
             config,
         })
     }
@@ -260,7 +271,7 @@ impl WaylandClient {
         bail!("keyboard synthesis on Wayland requires /dev/uinput permission")
     }
 
-    fn smooth_move(&mut self, end: Point) -> Result<()> {
+    fn smooth_move_real(&mut self, end: Point) -> Result<()> {
         let start = self.query_cursor_pos().unwrap_or(end);
         let pts = path_points(start, end);
         for (i, pt) in pts.iter().enumerate() {
@@ -279,16 +290,121 @@ impl WaylandClient {
         Ok(Point { x, y })
     }
 
+    fn resolve_window(&mut self, target: sky_protocol::Target) -> Result<Window> {
+        let windows = self.list_windows()?;
+        windows
+            .into_iter()
+            .find(|w| w.id == target.id)
+            .ok_or_else(|| anyhow!("window {} not found on Hyprland", target.id))
+    }
+
     fn resolve_window_origin(&mut self, target: Option<sky_protocol::Target>) -> Result<Point> {
         let Some(target) = target else {
             return Ok(Point { x: 0, y: 0 });
         };
-        let windows = self.list_windows()?;
-        let win = windows
-            .into_iter()
-            .find(|w| w.id == target.id)
-            .ok_or_else(|| anyhow!("window {} not found on Hyprland", target.id))?;
+        let win = self.resolve_window(target)?;
         Ok(Point { x: win.x, y: win.y })
+    }
+
+    fn find_focused_modal(&self, target: &Window, all_windows: &[Window]) -> Option<Window> {
+        let target_pid = self.id_to_pid.get(&target.id).copied()?;
+        all_windows
+            .iter()
+            .find(|w| {
+                w.id != target.id
+                    && w.focused
+                    && self.id_to_floating.get(&w.id).copied().unwrap_or(false)
+                    && self.id_to_pid.get(&w.id).copied() == Some(target_pid)
+            })
+            .cloned()
+    }
+
+    fn read_wayland_clipboard(&self) -> ClipboardSnapshot {
+        // Prefer plain text when available, otherwise preserve primary MIME payload
+        if let Ok(types_out) = Command::new("wl-paste").arg("--list-types").output()
+            && types_out.status.success()
+        {
+            let types_str = String::from_utf8_lossy(&types_out.stdout);
+            let mimes: Vec<&str> = types_str
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .collect();
+            for preferred in ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"] {
+                if mimes.iter().any(|&m| m == preferred)
+                    && let Ok(out) = Command::new("wl-paste").arg("--no-newline").output()
+                    && out.status.success()
+                {
+                    return ClipboardSnapshot {
+                        formats: vec![ClipboardFormat {
+                            name: preferred.to_string(),
+                            data: out.stdout,
+                        }],
+                    };
+                }
+            }
+            if let Some(&first_mime) = mimes.first()
+                && let Ok(out) = Command::new("wl-paste")
+                    .arg("--type")
+                    .arg(first_mime)
+                    .output()
+                && out.status.success()
+            {
+                return ClipboardSnapshot {
+                    formats: vec![ClipboardFormat {
+                        name: first_mime.to_string(),
+                        data: out.stdout,
+                    }],
+                };
+            }
+        }
+
+        if let Ok(output) = Command::new("wl-paste").arg("--no-newline").output()
+            && output.status.success()
+        {
+            return ClipboardSnapshot {
+                formats: vec![ClipboardFormat {
+                    name: "text/plain;charset=utf-8".to_string(),
+                    data: output.stdout,
+                }],
+            };
+        }
+        ClipboardSnapshot::default()
+    }
+
+    fn write_wayland_clipboard(&self, snap: &ClipboardSnapshot) -> Result<()> {
+        if snap.formats.is_empty() {
+            let _ = Command::new("wl-copy")
+                .arg("--clear")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            return Ok(());
+        }
+
+        let (mime, bytes) = if let Some(text) = snap.plain_text() {
+            (None, text.into_bytes())
+        } else if let Some(first) = snap.formats.first() {
+            (Some(first.name.as_str()), first.data.clone())
+        } else {
+            (None, Vec::new())
+        };
+
+        let mut cmd = Command::new("wl-copy");
+        if let Some(m) = mime {
+            cmd.arg("--type").arg(m);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("failed to execute `wl-copy`")?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(&bytes)?;
+        }
+        let _ = child.wait();
+        Ok(())
     }
 
     fn resolve_chord_evdev(&self, chord: &str) -> Result<Vec<Key>> {
@@ -318,6 +434,9 @@ impl WaylandClient {
                 let keys = self.resolve_chord_evdev(c)?;
                 for &k in &keys {
                     self.emit_evdev_key(k, true)?;
+                }
+                if !keys.is_empty() {
+                    std::thread::sleep(Duration::from_millis(MODIFIER_DELAY_MS));
                 }
                 keys
             }
@@ -354,6 +473,7 @@ impl DesktopClient for WaylandClient {
             if c.pid > 0 {
                 self.id_to_pid.insert(id, c.pid as u32);
             }
+            self.id_to_floating.insert(id, c.floating);
             windows.push(Window {
                 id,
                 app: c.class,
@@ -370,7 +490,7 @@ impl DesktopClient for WaylandClient {
                 window_type: if c.floating {
                     Some("dialog".to_string())
                 } else {
-                    None
+                    Some("normal".to_string())
                 },
                 modal: false,
             });
@@ -440,7 +560,9 @@ impl DesktopClient for WaylandClient {
             .context("failed to decode grim PNG")?
             .to_rgb8();
 
-        if self.config.mouse_size_px > 0
+        if input.window.is_none()
+            && self.config.mouse_size_px > 0
+            && self.virtual_cursor.is_none()
             && let Ok(pos) = self.query_cursor_pos()
         {
             let sprite = render_mouse_pointer(self.config.mouse_size_px);
@@ -457,7 +579,7 @@ impl DesktopClient for WaylandClient {
 
     fn get_window_state(&mut self, input: GetWindowStateInput) -> Result<WindowStateRaw> {
         let windows = self.list_windows()?;
-        let win = if let Some(target) = input.window {
+        let base_window = if let Some(target) = input.window {
             windows
                 .iter()
                 .find(|w| w.id == target.id)
@@ -472,67 +594,65 @@ impl DesktopClient for WaylandClient {
                 .ok_or_else(|| anyhow!("no active window found"))?
         };
 
-        let pid = self.id_to_pid.get(&win.id).copied();
-        let (ax_tree, ax_tree_source) =
-            snapshot_window_tree(&win, pid, input.query.as_deref(), self.config.timeout);
+        let mut focused_modal = self.find_focused_modal(&base_window, &windows);
+        let effective_window = if input.follow_focused_modal.unwrap_or(false) {
+            focused_modal.take().unwrap_or_else(|| base_window.clone())
+        } else {
+            base_window.clone()
+        };
+
+        let pid = self.id_to_pid.get(&effective_window.id).copied();
+        let (ax_tree, ax_tree_source) = snapshot_window_tree(
+            &effective_window,
+            pid,
+            input.query.as_deref(),
+            self.config.timeout,
+        );
 
         let mut screenshots = Vec::new();
-        if input.include_screenshot.unwrap_or(false) {
+        if input.include_screenshot.unwrap_or(true) {
             screenshots.push(self.get_screenshot(GetScreenshotInput {
-                window: Some(win.target()),
+                window: Some(effective_window.target()),
             })?);
         }
 
         Ok(WindowStateRaw {
-            window: win,
-            focused_modal: None,
+            window: effective_window,
+            focused_modal,
             ax_tree,
             ax_tree_source,
             screenshots,
         })
     }
 
-    fn perform_secondary_action(
-        &mut self,
-        input: PerformSecondaryActionInput,
-    ) -> Result<serde_json::Value> {
-        let before: HashSet<u32> = self
-            .list_windows()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|w| w.id)
-            .collect();
+    fn perform_secondary_action(&mut self, input: PerformSecondaryActionInput) -> Result<()> {
+        validate_secondary_action_input(&input)?;
+        let action = input.action.trim();
         let mut atspi = AtSpiClient::connect(self.config.timeout)?;
-        let performed = atspi.perform_action(&input.element_id, &input.action)?;
-        std::thread::sleep(Duration::from_millis(80));
-        let dialog = self
-            .list_windows()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|w| !before.contains(&w.id));
-
-        let mut out = serde_json::Map::new();
-        out.insert("performed".to_string(), serde_json::Value::Bool(performed));
-        if let Some(win) = dialog {
-            out.insert(
-                "dialog".to_string(),
-                serde_json::to_value(ActionDialog { window: win })?,
+        let performed = atspi.perform_action(&input.element_id, action)?;
+        if !performed {
+            bail!(
+                "action '{action}' failed on element {}",
+                input.element_id
             );
         }
-        Ok(serde_json::Value::Object(out))
+        Ok(())
     }
 
     fn click(&mut self, input: ClickInput) -> Result<()> {
-        if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
-            bail!("click cannot specify both element_id and x/y coordinates");
-        }
-        if input.x.is_some() != input.y.is_some() {
-            bail!("click requires both x and y when specifying coordinates");
-        }
+        validate_click_input(&input)?;
         let count = input.click_count.unwrap_or(1);
         if count == 0 {
-            bail!("click_count must be at least 1");
+            return Ok(());
         }
+
+        let btn = input.mouse_button.unwrap_or(MouseButton::Left);
+        if let Some(ref elem_id) = input.element_id
+            && try_atspi_click(self.config.timeout, elem_id, btn)
+        {
+            return Ok(());
+        }
+
         let origin = self.resolve_window_origin(input.window)?;
         if let Some(target) = input.window {
             self.activate_window(ActivateWindowInput { window: target })?;
@@ -545,27 +665,62 @@ impl DesktopClient for WaylandClient {
                 y: origin.y.saturating_add(y),
             })
         } else {
-            None
+            self.virtual_cursor.as_ref().map(|vc| vc.position())
         };
 
         let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
-        let btn = input.mouse_button.unwrap_or(MouseButton::Left);
 
-        self.with_held_chord(input.key.as_deref(), |this| {
-            if let Some(pt) = dest {
-                this.smooth_move(pt)?;
-                std::thread::sleep(Duration::from_millis(10));
+        if self.virtual_cursor.is_some() {
+            if let Some(pt) = dest
+                && let Some(ref vc) = self.virtual_cursor
+            {
+                vc.move_to_and_wait(pt);
             }
-            for i in 0..count {
-                this.emit_mouse_button(btn, true)?;
-                std::thread::sleep(Duration::from_millis(hold_ms));
-                this.emit_mouse_button(btn, false)?;
-                if i + 1 < count {
-                    std::thread::sleep(Duration::from_millis(MULTI_CLICK_DELAY_MS));
+            let saved_real = self.query_cursor_pos().ok();
+            let res = (|| -> Result<()> {
+                if let Some(pt) = dest {
+                    self.move_pointer_abs(pt)?;
+                    std::thread::sleep(Duration::from_millis(8));
                 }
+                self.with_held_chord(input.key.as_deref(), |this| {
+                    for _ in 0..count {
+                        if let Some(ref vc) = this.virtual_cursor {
+                            vc.set_pressed(true);
+                            if let Some(pt) = dest {
+                                vc.click_pulse(pt);
+                            }
+                        }
+                        this.emit_mouse_button(btn, true)?;
+                        std::thread::sleep(Duration::from_millis(hold_ms));
+                        this.emit_mouse_button(btn, false)?;
+                        if let Some(ref vc) = this.virtual_cursor {
+                            vc.set_pressed(false);
+                        }
+                    }
+                    Ok(())
+                })
+            })();
+            if let Some(ref vc) = self.virtual_cursor {
+                vc.set_pressed(false);
             }
-            Ok(())
-        })
+            if let Some(orig) = saved_real {
+                let _ = self.move_pointer_abs(orig);
+            }
+            res
+        } else {
+            self.with_held_chord(input.key.as_deref(), |this| {
+                if let Some(pt) = dest {
+                    this.smooth_move_real(pt)?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for _ in 0..count {
+                    this.emit_mouse_button(btn, true)?;
+                    std::thread::sleep(Duration::from_millis(hold_ms));
+                    this.emit_mouse_button(btn, false)?;
+                }
+                Ok(())
+            })
+        }
     }
 
     fn move_cursor(&mut self, input: MoveInput) -> Result<()> {
@@ -574,21 +729,44 @@ impl DesktopClient for WaylandClient {
             x: origin.x.saturating_add(input.x),
             y: origin.y.saturating_add(input.y),
         };
-        self.with_held_chord(input.key.as_deref(), |this| this.smooth_move(dest))
+        if self.virtual_cursor.is_some() {
+            self.with_held_chord(input.key.as_deref(), |this| {
+                if let Some(ref vc) = this.virtual_cursor {
+                    vc.move_to_and_wait(dest);
+                }
+                Ok(())
+            })
+        } else {
+            self.with_held_chord(input.key.as_deref(), |this| this.smooth_move_real(dest))
+        }
     }
 
     fn move_relative(&mut self, input: MoveRelativeInput) -> Result<()> {
-        let cur = self.query_cursor_pos()?;
-        let dest = Point {
-            x: cur.x.saturating_add(input.dx),
-            y: cur.y.saturating_add(input.dy),
-        };
-        self.with_held_chord(input.key.as_deref(), |this| this.smooth_move(dest))
+        let vc_pos = self.virtual_cursor.as_ref().map(|vc| vc.position());
+        if let Some(cur) = vc_pos {
+            let dest = Point {
+                x: cur.x.saturating_add(input.dx),
+                y: cur.y.saturating_add(input.dy),
+            };
+            self.with_held_chord(input.key.as_deref(), |this| {
+                if let Some(ref vc) = this.virtual_cursor {
+                    vc.move_to_and_wait(dest);
+                }
+                Ok(())
+            })
+        } else {
+            let cur = self.query_cursor_pos()?;
+            let dest = Point {
+                x: cur.x.saturating_add(input.dx),
+                y: cur.y.saturating_add(input.dy),
+            };
+            self.with_held_chord(input.key.as_deref(), |this| this.smooth_move_real(dest))
+        }
     }
 
     fn drag(&mut self, input: DragInput) -> Result<()> {
         if input.path.len() < 2 {
-            bail!("drag requires a path with at least 2 points");
+            bail!("drag path must contain at least two points");
         }
         let origin = self.resolve_window_origin(input.window)?;
         if let Some(target) = input.window {
@@ -602,20 +780,66 @@ impl DesktopClient for WaylandClient {
                 y: origin.y.saturating_add(p.y),
             })
             .collect();
-        self.with_held_chord(input.key.as_deref(), |this| {
-            this.smooth_move(pts[0])?;
-            std::thread::sleep(Duration::from_millis(10));
-            this.emit_mouse_button(MouseButton::Left, true)?;
-            std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
-            let res = (|| {
-                for &pt in &pts[1..] {
-                    this.smooth_move(pt)?;
-                }
-                Ok(())
+
+        if self.virtual_cursor.is_some() {
+            if let Some(ref vc) = self.virtual_cursor {
+                vc.move_to_and_wait(pts[0]);
+            }
+            let saved_real = self.query_cursor_pos().ok();
+            let res = (|| -> Result<()> {
+                self.move_pointer_abs(pts[0])?;
+                std::thread::sleep(Duration::from_millis(8));
+                self.with_held_chord(input.key.as_deref(), |this| {
+                    if let Some(ref vc) = this.virtual_cursor {
+                        vc.set_pressed(true);
+                    }
+                    this.emit_mouse_button(MouseButton::Left, true)?;
+                    std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                    let move_res = (|| -> Result<()> {
+                        for seg in pts.windows(2) {
+                            let steps = path_points(seg[0], seg[1]);
+                            for (idx, &step_pt) in steps.iter().enumerate() {
+                                if let Some(ref vc) = this.virtual_cursor {
+                                    vc.move_to(step_pt);
+                                }
+                                this.move_pointer_abs(step_pt)?;
+                                if idx + 1 < steps.len() {
+                                    std::thread::sleep(STEP_INTERVAL);
+                                }
+                            }
+                        }
+                        Ok(())
+                    })();
+                    let _ = this.emit_mouse_button(MouseButton::Left, false);
+                    if let Some(ref vc) = this.virtual_cursor {
+                        vc.set_pressed(false);
+                    }
+                    move_res
+                })
             })();
-            let _ = this.emit_mouse_button(MouseButton::Left, false);
+            if let Some(ref vc) = self.virtual_cursor {
+                vc.set_pressed(false);
+            }
+            if let Some(orig) = saved_real {
+                let _ = self.move_pointer_abs(orig);
+            }
             res
-        })
+        } else {
+            self.with_held_chord(input.key.as_deref(), |this| {
+                this.smooth_move_real(pts[0])?;
+                std::thread::sleep(Duration::from_millis(10));
+                this.emit_mouse_button(MouseButton::Left, true)?;
+                std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+                let res = (|| {
+                    for &pt in &pts[1..] {
+                        this.smooth_move_real(pt)?;
+                    }
+                    Ok(())
+                })();
+                let _ = this.emit_mouse_button(MouseButton::Left, false);
+                res
+            })
+        }
     }
 
     fn drag_handle(&mut self, input: DragHandleInput) -> Result<()> {
@@ -625,17 +849,42 @@ impl DesktopClient for WaylandClient {
                     bail!("drag_handle already active");
                 }
                 let pt = Point { x, y };
-                self.smooth_move(pt)?;
+                if self.virtual_cursor.is_some() {
+                    if let Some(ref vc) = self.virtual_cursor {
+                        vc.move_to_and_wait(pt);
+                    }
+                    self.drag_saved_cursor = self.query_cursor_pos().ok();
+                    self.move_pointer_abs(pt)?;
+                    std::thread::sleep(Duration::from_millis(8));
+                    if let Some(ref vc) = self.virtual_cursor {
+                        vc.set_pressed(true);
+                    }
+                } else {
+                    self.smooth_move_real(pt)?;
+                }
                 self.emit_mouse_button(MouseButton::Left, true)?;
                 self.active_drag = Some(pt);
                 Ok(())
             }
             DragHandleInput::MoveTo { x, y } => {
-                if self.active_drag.is_none() {
+                let Some(prev) = self.active_drag else {
                     bail!("drag_handle is not active; call start first");
-                }
+                };
                 let pt = Point { x, y };
-                self.smooth_move(pt)?;
+                if self.virtual_cursor.is_some() {
+                    let steps = path_points(prev, pt);
+                    for (idx, &step_pt) in steps.iter().enumerate() {
+                        if let Some(ref vc) = self.virtual_cursor {
+                            vc.move_to(step_pt);
+                        }
+                        self.move_pointer_abs(step_pt)?;
+                        if idx + 1 < steps.len() {
+                            std::thread::sleep(STEP_INTERVAL);
+                        }
+                    }
+                } else {
+                    self.smooth_move_real(pt)?;
+                }
                 self.active_drag = Some(pt);
                 Ok(())
             }
@@ -643,43 +892,82 @@ impl DesktopClient for WaylandClient {
                 if self.active_drag.take().is_none() {
                     bail!("drag_handle is not active");
                 }
-                self.emit_mouse_button(MouseButton::Left, false)?;
-                Ok(())
+                let res = self.emit_mouse_button(MouseButton::Left, false);
+                if let Some(ref vc) = self.virtual_cursor {
+                    vc.set_pressed(false);
+                }
+                if let Some(orig) = self.drag_saved_cursor.take() {
+                    let _ = self.move_pointer_abs(orig);
+                }
+                res
             }
         }
     }
 
     fn scroll(&mut self, input: ScrollInput) -> Result<()> {
-        if input.element_id.is_some() && (input.x.is_some() || input.y.is_some()) {
-            bail!("scroll cannot specify both element_id and x/y coordinates");
-        }
-        let origin = self.resolve_window_origin(input.window)?;
+        validate_scroll_input(&input)?;
         let dest = if let Some(ref elem_id) = input.element_id {
             Some(self.resolve_element_point(elem_id)?)
         } else if let (Some(x), Some(y)) = (input.x, input.y) {
+            let origin = self.resolve_window_origin(input.window)?;
             Some(Point {
                 x: origin.x.saturating_add(x),
                 y: origin.y.saturating_add(y),
             })
+        } else if let Some(target) = input.window {
+            let win = self.resolve_window(target)?;
+            Some(Point {
+                x: win.x.saturating_add((win.width / 2) as i16),
+                y: win.y.saturating_add((win.height / 2) as i16),
+            })
         } else {
-            None
+            self.virtual_cursor.as_ref().map(|vc| vc.position())
         };
 
         let ticks = scroll_ticks(input.pixels);
         let direction = input.direction;
-        self.with_held_chord(input.key.as_deref(), |this| {
-            if let Some(pt) = dest {
-                this.smooth_move(pt)?;
-                std::thread::sleep(Duration::from_millis(10));
+
+        if self.virtual_cursor.is_some() {
+            if let Some(pt) = dest
+                && let Some(ref vc) = self.virtual_cursor
+            {
+                vc.move_to_and_wait(pt);
             }
-            for i in 0..ticks {
-                this.emit_scroll_tick(direction)?;
-                if i + 1 < ticks {
-                    std::thread::sleep(Duration::from_millis(SCROLL_DELAY_MS));
+            let saved_real = self.query_cursor_pos().ok();
+            let res = (|| -> Result<()> {
+                if let Some(pt) = dest {
+                    self.move_pointer_abs(pt)?;
+                    std::thread::sleep(Duration::from_millis(8));
                 }
+                self.with_held_chord(input.key.as_deref(), |this| {
+                    for i in 0..ticks {
+                        this.emit_scroll_tick(direction)?;
+                        if i + 1 < ticks {
+                            std::thread::sleep(Duration::from_millis(SCROLL_DELAY_MS));
+                        }
+                    }
+                    Ok(())
+                })
+            })();
+            if let Some(orig) = saved_real {
+                let _ = self.move_pointer_abs(orig);
             }
-            Ok(())
-        })
+            res
+        } else {
+            self.with_held_chord(input.key.as_deref(), |this| {
+                if let Some(pt) = dest {
+                    this.smooth_move_real(pt)?;
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for i in 0..ticks {
+                    this.emit_scroll_tick(direction)?;
+                    if i + 1 < ticks {
+                        std::thread::sleep(Duration::from_millis(SCROLL_DELAY_MS));
+                    }
+                }
+                Ok(())
+            })
+        }
     }
 
     fn press_key(&mut self, input: PressKeyInput) -> Result<()> {
@@ -687,7 +975,7 @@ impl DesktopClient for WaylandClient {
             self.activate_window(ActivateWindowInput { window: target })?;
         }
         let keys = self.resolve_chord_evdev(&input.key)?;
-        let hold_ms = input.duration.unwrap_or(CLICK_HOLD_MS);
+        let hold_ms = press_key_hold_ms(input.duration);
 
         for &k in &keys {
             self.emit_evdev_key(k, true)?;
@@ -730,7 +1018,7 @@ impl DesktopClient for WaylandClient {
                 self.emit_evdev_key(Key::KEY_LEFTSHIFT, true)?;
             }
             self.emit_evdev_key(key, true)?;
-            std::thread::sleep(Duration::from_millis(CLICK_HOLD_MS));
+            std::thread::sleep(Duration::from_millis(KEY_HOLD_MS));
             self.emit_evdev_key(key, false)?;
             if shift {
                 self.emit_evdev_key(Key::KEY_LEFTSHIFT, false)?;
@@ -743,6 +1031,7 @@ impl DesktopClient for WaylandClient {
     }
 
     fn type_text(&mut self, input: TypeTextInput) -> Result<()> {
+        validate_type_text_input(&input)?;
         if let Some(ref elem_id) = input.element_id {
             if let Ok(mut atspi) = AtSpiClient::connect(self.config.timeout) {
                 let _ = atspi.grab_focus(elem_id);
@@ -808,43 +1097,67 @@ impl DesktopClient for WaylandClient {
         Ok(())
     }
 
-    fn clipboard_read(&mut self, _input: ClipboardReadInput) -> Result<ClipboardHandle> {
-        let output = Command::new("wl-paste")
-            .arg("--no-newline")
-            .output()
-            .context("failed to execute `wl-paste`")?;
-        let snap = if output.status.success() {
-            ClipboardSnapshot {
-                formats: vec![ClipboardFormat {
-                    name: "text/plain;charset=utf-8".to_string(),
-                    data: output.stdout,
-                }],
+    fn clipboard_read(&mut self, input: ClipboardReadInput) -> Result<ClipboardHandle> {
+        if self.clipboard.len() >= MAX_CLIPBOARD_HANDLES {
+            bail!("too many clipboard handles; release unused handles");
+        }
+        let saved = self.read_wayland_clipboard();
+
+        let captured_res = (|| -> Result<ClipboardSnapshot> {
+            let _ = Command::new("wl-copy")
+                .arg("--clear")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            if let Some(target) = input.window {
+                self.activate_window(ActivateWindowInput { window: target })?;
+                std::thread::sleep(Duration::from_millis(30));
             }
-        } else {
-            ClipboardSnapshot::default()
-        };
-        self.clipboard.insert(snap)
+            self.press_key(PressKeyInput {
+                key: "ctrl+c".to_string(),
+                duration: None,
+                window: None,
+            })?;
+
+            let deadline = Instant::now() + Duration::from_millis(450);
+            let mut snap = ClipboardSnapshot::default();
+            while Instant::now() < deadline {
+                snap = self.read_wayland_clipboard();
+                if !snap.formats.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(snap)
+        })();
+
+        let _ = self.write_wayland_clipboard(&saved);
+        let captured = captured_res?;
+        self.clipboard.insert(captured)
     }
 
     fn clipboard_write(&mut self, input: ClipboardWriteInput) -> Result<()> {
         let snap = self.clipboard.get(&input.handle)?.clone();
-        let bytes = snap
-            .plain_text()
-            .map(|s| s.into_bytes())
-            .or_else(|| snap.formats.first().map(|f| f.data.clone()))
-            .unwrap_or_default();
+        let saved = self.read_wayland_clipboard();
 
-        let mut child = Command::new("wl-copy")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("failed to execute `wl-copy`")?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(&bytes)?;
-        }
-        let _ = child.wait();
-        Ok(())
+        let write_res = (|| -> Result<()> {
+            self.write_wayland_clipboard(&snap)?;
+            std::thread::sleep(Duration::from_millis(25));
+            if let Some(target) = input.window {
+                self.activate_window(ActivateWindowInput { window: target })?;
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            self.press_key(PressKeyInput {
+                key: "ctrl+v".to_string(),
+                duration: None,
+                window: None,
+            })?;
+            std::thread::sleep(Duration::from_millis(80));
+            Ok(())
+        })();
+
+        let _ = self.write_wayland_clipboard(&saved);
+        write_res
     }
 
     fn clipboard_release(&mut self, input: ClipboardReleaseInput) -> Result<()> {
@@ -857,6 +1170,14 @@ impl Drop for WaylandClient {
         if self.active_drag.take().is_some() {
             let _ = self.emit_mouse_button(MouseButton::Left, false);
         }
+        if let Some(orig) = self.drag_saved_cursor.take() {
+            let _ = self.move_pointer_abs(orig);
+        }
+        if let Some(ref vc) = self.virtual_cursor {
+            vc.set_pressed(false);
+            vc.hide();
+        }
+        self.virtual_cursor.take();
         let held = self.keyboard.drain_reverse_order();
         for (_, kc) in held {
             let _ = self.emit_evdev_key(Key::new(u16::from(kc)), false);

@@ -1405,6 +1405,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sky-mac"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "image",
+ "once_cell",
+ "serde",
+ "serde_json",
+ "sky-protocol",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "sky-protocol"
 version = "0.1.0"
 dependencies = [
@@ -1412,6 +1433,27 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sky-windows"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "image",
+ "once_cell",
+ "serde",
+ "serde_json",
+ "sky-protocol",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

@@ -189,8 +189,7 @@ pub struct GetWindowStateInput {
 pub struct PerformSecondaryActionInput {
     pub element_id: String,
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window: Option<Target>,
+    pub window: Target,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

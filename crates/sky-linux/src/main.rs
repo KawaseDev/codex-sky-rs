@@ -304,7 +304,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("{}", format_error(&err));
+            eprintln!("Error {}", format_error(&err));
             ExitCode::FAILURE
         }
     }

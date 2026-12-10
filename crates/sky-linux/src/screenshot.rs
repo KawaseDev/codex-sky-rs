@@ -7,13 +7,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{Rgb, RgbImage, RgbaImage};
+use image::{Rgb, RgbImage, Rgba, RgbaImage};
 use sky_protocol::ScreenshotRef;
 use x11rb::connection::Connection;
 use x11rb::protocol::composite::{self, ConnectionExt as _, Redirect};
 use x11rb::protocol::xfixes::ConnectionExt as _;
-use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, ImageFormat, MapState};
 use x11rb::rust_connection::RustConnection;
+
+/// X11 property marking the virtual cursor overlay window.
+pub const VIRTUAL_CURSOR_ATOM_NAME: &str = "_SKY_LINUX_VIRTUAL_CURSOR";
 
 /// JPEG output quality matching `sky_linux_x64`.
 pub const JPEG_QUALITY: u8 = 80;
@@ -132,17 +135,151 @@ pub fn capture_x11_screenshot(
         (img, 0, 0)
     };
 
-    if mouse_size_px > 0 {
-        let cursor_pos = override_cursor_pos.or_else(|| query_cursor_position(conn, root));
-        if let Some((cx, cy)) = cursor_pos {
+    if target_window.is_none()
+        && mouse_size_px > 0
+        && !virtual_cursor_is_viewable(conn, root)
+    {
+        if let Some((cx, cy)) = override_cursor_pos {
             let local_x = cx - origin_x;
             let local_y = cy - origin_y;
             let sprite = render_mouse_pointer(mouse_size_px);
             composite_rgba_over_rgb(&mut rgb, &sprite, local_x, local_y);
+        } else {
+            stamp_native_or_fallback_cursor(conn, root, &mut rgb, mouse_size_px);
         }
     }
 
     write_temp_jpeg(&rgb)
+}
+
+/// Returns `true` if a viewable root-child window carries `_SKY_LINUX_VIRTUAL_CURSOR == 1`.
+pub fn virtual_cursor_is_viewable(conn: &RustConnection, root: u32) -> bool {
+    let Ok(atom_cookie) = conn.intern_atom(true, VIRTUAL_CURSOR_ATOM_NAME.as_bytes()) else {
+        return false;
+    };
+    let Ok(atom_reply) = atom_cookie.reply() else {
+        return false;
+    };
+    let atom = atom_reply.atom;
+    if atom == x11rb::NONE {
+        return false;
+    }
+
+    let Ok(tree_cookie) = conn.query_tree(root) else {
+        return false;
+    };
+    let Ok(tree) = tree_cookie.reply() else {
+        return false;
+    };
+
+    for child in tree.children {
+        let Ok(prop_cookie) = conn.get_property(false, child, atom, AtomEnum::ANY, 0, 1) else {
+            continue;
+        };
+        let Ok(prop) = prop_cookie.reply() else {
+            continue;
+        };
+        if prop.format != 32 || prop.value.len() < 4 {
+            continue;
+        }
+        let val = u32::from_ne_bytes([prop.value[0], prop.value[1], prop.value[2], prop.value[3]]);
+        if val != 1 {
+            continue;
+        }
+        if let Ok(attr_cookie) = conn.get_window_attributes(child)
+            && let Ok(attrs) = attr_cookie.reply()
+            && attrs.map_state == MapState::VIEWABLE
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+/// Convert XFixes `GetCursorImage` premultiplied ARGB (`0xAARRGGBB`) pixels into straight `RgbaImage`.
+pub fn decode_xfixes_argb_to_rgba(
+    cursor_image: &[u32],
+    width: u32,
+    height: u32,
+) -> Option<RgbaImage> {
+    let expected = (width as usize).checked_mul(height as usize)?;
+    if width == 0 || height == 0 || cursor_image.len() != expected {
+        return None;
+    }
+    let mut img = RgbaImage::new(width, height);
+    for (idx, &px) in cursor_image.iter().enumerate() {
+        let a = ((px >> 24) & 0xff) as u8;
+        let r_pre = ((px >> 16) & 0xff) as u8;
+        let g_pre = ((px >> 8) & 0xff) as u8;
+        let b_pre = (px & 0xff) as u8;
+        let (r, g, b) = if a == 0 {
+            (0, 0, 0)
+        } else if a == 255 {
+            (r_pre, g_pre, b_pre)
+        } else {
+            let af = u16::from(a);
+            (
+                ((u16::from(r_pre) * 255) / af).min(255) as u8,
+                ((u16::from(g_pre) * 255) / af).min(255) as u8,
+                ((u16::from(b_pre) * 255) / af).min(255) as u8,
+            )
+        };
+        let x = (idx as u32) % width;
+        let y = (idx as u32) / width;
+        img.put_pixel(x, y, Rgba([r, g, b, a]));
+    }
+    Some(img)
+}
+
+/// Composite the real native X11 ARGB cursor image via XFixes, falling back to `QueryPointer`
+/// plus the embedded `mouse_pointer.png` sprite if XFixes fails.
+fn stamp_native_or_fallback_cursor(
+    conn: &RustConnection,
+    root: u32,
+    rgb: &mut RgbImage,
+    mouse_size_px: u32,
+) {
+    if let Ok(cookie) = conn.xfixes_get_cursor_image()
+        && let Ok(reply) = cookie.reply()
+        && let Some(native) = decode_xfixes_argb_to_rgba(
+            &reply.cursor_image,
+            u32::from(reply.width),
+            u32::from(reply.height),
+        )
+    {
+        let max_dim = u32::from(reply.width.max(reply.height));
+        let (sprite, xhot, yhot) = if max_dim > 0 && max_dim != mouse_size_px {
+            let scale = f64::from(mouse_size_px) / f64::from(max_dim);
+            let new_w = (f64::from(reply.width) * scale).round().max(1.0) as u32;
+            let new_h = (f64::from(reply.height) * scale).round().max(1.0) as u32;
+            let sxhot = (f64::from(reply.xhot) * scale).round() as i32;
+            let syhot = (f64::from(reply.yhot) * scale).round() as i32;
+            (
+                image::imageops::resize(&native, new_w, new_h, FilterType::Lanczos3),
+                sxhot,
+                syhot,
+            )
+        } else {
+            (native, i32::from(reply.xhot), i32::from(reply.yhot))
+        };
+        let draw_x = i32::from(reply.x) - xhot;
+        let draw_y = i32::from(reply.y) - yhot;
+        composite_rgba_over_rgb(rgb, &sprite, draw_x, draw_y);
+        return;
+    }
+
+    if let Ok(cookie) = conn.query_pointer(root)
+        && let Ok(reply) = cookie.reply()
+    {
+        let sprite = render_mouse_pointer(mouse_size_px);
+        composite_rgba_over_rgb(
+            rgb,
+            &sprite,
+            i32::from(reply.root_x),
+            i32::from(reply.root_y),
+        );
+    }
 }
 
 /// Query cursor position using XFixes (`get_cursor_image`), falling back to `query_pointer`.
@@ -404,5 +541,16 @@ mod tests {
         let bytes = std::fs::read(&shot.filepath).unwrap();
         assert!(bytes.starts_with(&[0xff, 0xd8, 0xff]));
         let _ = std::fs::remove_file(&shot.filepath);
+    }
+
+    #[test]
+    fn decode_xfixes_argb_unpremultiplies_correctly() {
+        // 2x1: opaque red (0xffff0000), half-alpha white (0x80808080 -> ~255,255,255,128)
+        let pixels = vec![0xffff_0000, 0x8080_8080];
+        let img = decode_xfixes_argb_to_rgba(&pixels, 2, 1).unwrap();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 128]);
+        assert!(decode_xfixes_argb_to_rgba(&pixels, 3, 1).is_none());
+        assert!(decode_xfixes_argb_to_rgba(&[], 0, 0).is_none());
     }
 }

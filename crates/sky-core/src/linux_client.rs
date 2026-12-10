@@ -271,7 +271,7 @@ impl LinuxSkyClient {
     ) -> Result<Value, SkyError> {
         let resolved = {
             let ids = self.element_ids.lock().unwrap_or_else(|e| e.into_inner());
-            ids.resolve(input.window.map(|w| w.id), Some(&input.element_id))?
+            ids.resolve(Some(input.window.id), Some(&input.element_id))?
         };
         if let Some(native) = resolved {
             input.element_id = native;

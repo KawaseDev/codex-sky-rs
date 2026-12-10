@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/sky-protocol",
     "crates/sky-linux",
+    "crates/sky-mac",
+    "crates/sky-windows",
     "crates/sky-core",
     "crates/cua-core",
     "crates/node-repl",

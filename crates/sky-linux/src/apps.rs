@@ -456,7 +456,7 @@ fn find_matching_desktop_id(desktop_apps: &[DesktopApp], win_app: &str) -> Optio
 pub fn launch_app(app_query: &str) -> Result<()> {
     let trimmed = app_query.trim();
     if trimmed.is_empty() {
-        bail!("app must not be empty");
+        bail!("app must be a non-empty string");
     }
 
     let desktop_apps = scan_desktop_apps();
@@ -484,7 +484,7 @@ pub fn launch_app(app_query: &str) -> Result<()> {
     } else if executable_exists(trimmed) {
         vec![trimmed.to_string()]
     } else {
-        bail!("application not found: {trimmed}");
+        bail!("launchable application {trimmed:?} was not found");
     };
 
     spawn_detached(&argv)

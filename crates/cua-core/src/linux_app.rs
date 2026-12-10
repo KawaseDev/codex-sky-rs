@@ -466,7 +466,9 @@ impl LinuxApp {
         let input = PerformSecondaryActionInput {
             element_id,
             action,
-            window: self.current_target().await,
+            window: self.current_target().await.ok_or_else(|| {
+                CuaError::Validation("perform_secondary_action requires a bound window.".to_string())
+            })?,
         };
         self.execute("perform_secondary_action", input).await?;
         Ok(())

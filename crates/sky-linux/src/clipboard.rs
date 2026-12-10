@@ -1,6 +1,9 @@
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -22,6 +25,8 @@ pub const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_FORMATS: usize = 256;
 /// Maximum aggregate bytes retained across all handles in `ClipboardState` (256 MiB).
 pub const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum simultaneous retained clipboard handles matching `sky_linux_x64`.
+pub const MAX_CLIPBOARD_HANDLES: usize = 32;
 /// Chunk size for X11 `INCR` selection transfers (128 KiB).
 const INCR_CHUNK_SIZE: usize = 128 * 1024;
 
@@ -191,8 +196,11 @@ impl ClipboardState {
         format!("{nanos}-{pid}-{}", self.seq)
     }
 
-    /// Insert a snapshot under a new handle, enforcing per-snapshot and aggregate limits.
+    /// Insert a snapshot under a new handle, enforcing handle cap, per-snapshot, and aggregate limits.
     pub fn insert(&mut self, snapshot: ClipboardSnapshot) -> Result<ClipboardHandle> {
+        if self.snapshots.len() >= MAX_CLIPBOARD_HANDLES {
+            bail!("too many clipboard handles; release unused handles");
+        }
         if snapshot.formats.len() > MAX_FORMATS {
             bail!(
                 "clipboard snapshot exceeds {MAX_FORMATS} formats ({})",
@@ -224,10 +232,9 @@ impl ClipboardState {
     }
 
     pub fn release(&mut self, handle: &str) -> Result<()> {
-        let Some(removed) = self.snapshots.remove(handle) else {
-            bail!("unknown clipboard handle: {handle}");
-        };
-        self.total_bytes = self.total_bytes.saturating_sub(removed.total_bytes());
+        if let Some(removed) = self.snapshots.remove(handle) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.total_bytes());
+        }
         Ok(())
     }
 
@@ -243,7 +250,8 @@ impl ClipboardState {
         self.snapshots.is_empty()
     }
 
-    /// Spawn the hidden `sky_linux clipboard_owner` subprocess to persistently own X11 `CLIPBOARD`.
+    /// Spawn the hidden `sky_linux clipboard_owner` subprocess to persistently own X11 `CLIPBOARD`,
+    /// waiting for its stdout `"ready"` handshake before returning.
     pub fn spawn_owner(&mut self, snapshot: &ClipboardSnapshot) -> Result<()> {
         self.stop_owner();
         let encoded = snapshot.encode_skyclip1()?;
@@ -251,17 +259,36 @@ impl ClipboardState {
         let mut child = Command::new(exe)
             .arg("clipboard_owner")
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .context("failed to spawn clipboard_owner helper")?;
 
         if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(&encoded)
-                .context("failed to write SKYCLIP1 payload to clipboard_owner")?;
-            stdin.flush()?;
+            if let Err(err) = stdin.write_all(&encoded).and_then(|()| stdin.flush()) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err).context("failed to write SKYCLIP1 payload to clipboard_owner");
+            }
         }
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("restored clipboard owner did not become ready");
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let read_res = reader.read_line(&mut line);
+        if read_res.is_err() || line.trim() != "ready" {
+            let _ = child.kill();
+            let _ = child.wait();
+            if let Some(detail) = line.trim().strip_prefix("error ") {
+                bail!("restored clipboard owner did not become ready: {detail}");
+            }
+            bail!("restored clipboard owner did not become ready");
+        }
+
         self.owner_child = Some(child);
         Ok(())
     }
@@ -543,6 +570,14 @@ fn is_meta_target(name: &str) -> bool {
     )
 }
 
+/// Clear X11 `CLIPBOARD` selection ownership.
+pub fn clear_x11_clipboard_owner(conn: &RustConnection) -> Result<()> {
+    let atom_clipboard = intern_atom(conn, "CLIPBOARD")?;
+    conn.set_selection_owner(x11rb::NONE, atom_clipboard, x11rb::CURRENT_TIME)?;
+    conn.flush()?;
+    Ok(())
+}
+
 /// Persistent X11 `CLIPBOARD` selection owner run by the hidden `sky_linux clipboard_owner` command.
 pub struct SelectionOwner {
     conn: RustConnection,
@@ -556,6 +591,7 @@ pub struct SelectionOwner {
     formats: HashMap<Atom, Vec<u8>>,
     target_atoms: Vec<Atom>,
     incr_transfers: HashMap<(u32, Atom), IncrOutgoing>,
+    read_observed: Option<Arc<AtomicBool>>,
 }
 
 struct IncrOutgoing {
@@ -566,6 +602,13 @@ struct IncrOutgoing {
 
 impl SelectionOwner {
     pub fn new(snapshot: ClipboardSnapshot) -> Result<Self> {
+        Self::new_with_observer(snapshot, None)
+    }
+
+    pub fn new_with_observer(
+        snapshot: ClipboardSnapshot,
+        read_observed: Option<Arc<AtomicBool>>,
+    ) -> Result<Self> {
         let (conn, screen_num) = RustConnection::connect(None)
             .context("clipboard_owner failed to connect to X11 display")?;
         let root = conn.setup().roots[screen_num].root;
@@ -603,6 +646,12 @@ impl SelectionOwner {
 
         conn.set_selection_owner(window, atom_clipboard, x11rb::CURRENT_TIME)?;
         conn.flush()?;
+        let current_owner = conn.get_selection_owner(atom_clipboard)?.reply()?.owner;
+        if current_owner != window {
+            let _ = conn.destroy_window(window);
+            let _ = conn.flush();
+            bail!("failed to acquire X11 CLIPBOARD selection ownership");
+        }
 
         Ok(Self {
             conn,
@@ -616,7 +665,30 @@ impl SelectionOwner {
             formats,
             target_atoms,
             incr_transfers: HashMap::new(),
+            read_observed,
         })
+    }
+
+    pub fn serve_until_stopped(&mut self, stop: &AtomicBool) -> Result<()> {
+        while !stop.load(Ordering::Acquire) {
+            if let Some(ev) = self.conn.poll_for_event()? {
+                match ev {
+                    Event::SelectionClear(sc) if sc.selection == self.atom_clipboard => {
+                        return Ok(());
+                    }
+                    Event::SelectionRequest(req) => {
+                        self.handle_selection_request(req)?;
+                    }
+                    Event::PropertyNotify(pn) if pn.state == Property::DELETE => {
+                        self.advance_incr(pn.window, pn.atom)?;
+                    }
+                    _ => {}
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        Ok(())
     }
 
     pub fn serve_until_lost(&mut self) -> Result<()> {
@@ -681,6 +753,9 @@ impl SelectionOwner {
                         continue;
                     }
                     if let Some(data) = self.formats.get(&sub_target) {
+                        if let Some(ref obs) = self.read_observed {
+                            obs.store(true, Ordering::Release);
+                        }
                         let _ = self.conn.change_property8(
                             PropMode::REPLACE,
                             req.requestor,
@@ -703,6 +778,9 @@ impl SelectionOwner {
                 notify_prop = x11rb::NONE;
             }
         } else if let Some(data) = self.formats.get(&req.target).cloned() {
+            if let Some(ref obs) = self.read_observed {
+                obs.store(true, Ordering::Release);
+            }
             if data.len() > INCR_CHUNK_SIZE {
                 // Watch PropertyDelete on requestor window and initiate INCR
                 let _ = self.conn.change_window_attributes(
@@ -793,12 +871,81 @@ impl Drop for SelectionOwner {
     }
 }
 
+/// Temporary in-process X11 `CLIPBOARD` owner that tracks whether any client read data formats.
+pub struct ObservedClipboardOwner {
+    read_observed: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl ObservedClipboardOwner {
+    pub fn spawn(snapshot: ClipboardSnapshot) -> Result<Self> {
+        let read_observed = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut owner = SelectionOwner::new_with_observer(snapshot, Some(read_observed.clone()))?;
+        let stop_thread = stop.clone();
+        let join = thread::Builder::new()
+            .name("sky-clipboard-paste".to_string())
+            .spawn(move || {
+                let _ = owner.serve_until_stopped(&stop_thread);
+            })
+            .context("failed to spawn observed clipboard owner thread")?;
+        Ok(Self {
+            read_observed,
+            stop,
+            join: Some(join),
+        })
+    }
+
+    pub fn was_read(&self) -> bool {
+        self.read_observed.load(Ordering::Acquire)
+    }
+
+    pub fn wait_for_read(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.was_read() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.was_read()
+    }
+}
+
+impl Drop for ObservedClipboardOwner {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Entrypoint for hidden `sky_linux clipboard_owner` command.
+///
+/// Prints `"ready\n"` and flushes stdout once X11 `CLIPBOARD` ownership is acquired,
+/// or `"error <msg>\n"` on failure.
 pub fn run_clipboard_owner() -> Result<()> {
-    let stdin = std::io::stdin();
-    let snapshot = ClipboardSnapshot::decode_skyclip1(stdin.lock())?;
-    let mut owner = SelectionOwner::new(snapshot)?;
-    owner.serve_until_lost()
+    let init = (|| -> Result<SelectionOwner> {
+        let stdin = std::io::stdin();
+        let snapshot = ClipboardSnapshot::decode_skyclip1(stdin.lock())?;
+        SelectionOwner::new(snapshot)
+    })();
+
+    let mut stdout = std::io::stdout();
+    match init {
+        Ok(mut owner) => {
+            let _ = writeln!(stdout, "ready");
+            let _ = stdout.flush();
+            owner.serve_until_lost()
+        }
+        Err(err) => {
+            let _ = writeln!(stdout, "error {err:#}");
+            let _ = stdout.flush();
+            Err(err)
+        }
+    }
 }
 
 pub fn intern_atom<C: Connection>(conn: &C, name: &str) -> Result<Atom> {
@@ -861,5 +1008,34 @@ mod tests {
             })
             .collect();
         assert!(state.insert(ClipboardSnapshot { formats }).is_err());
+    }
+
+    #[test]
+    fn clipboard_state_enforces_32_handle_cap() {
+        let mut state = ClipboardState::new();
+        let mut handles = Vec::new();
+        for i in 0..MAX_CLIPBOARD_HANDLES {
+            let h = state
+                .insert(ClipboardSnapshot::from_utf8_text(&format!("item-{i}")))
+                .unwrap();
+            handles.push(h);
+        }
+        assert_eq!(state.len(), 32);
+
+        let err = state
+            .insert(ClipboardSnapshot::from_utf8_text("overflow"))
+            .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "too many clipboard handles; release unused handles"
+        );
+
+        state.release(&handles[0]).unwrap();
+        assert_eq!(state.len(), 31);
+        assert!(
+            state
+                .insert(ClipboardSnapshot::from_utf8_text("ok-again"))
+                .is_ok()
+        );
     }
 }

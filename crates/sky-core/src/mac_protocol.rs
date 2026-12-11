@@ -18,7 +18,9 @@ pub const MAC_DEFAULT_SOCKET_REL: &str =
 /// Resolve the macOS CUA native IPC Unix socket path.
 pub fn resolve_mac_socket_path() -> Result<PathBuf, SkyError> {
     let env_val = std::env::var(MAC_SOCKET_ENV).ok();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
     resolve_mac_socket_path_with(env_val.as_deref(), home.as_deref())
 }
 

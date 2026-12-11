@@ -2,18 +2,18 @@
 
 <br />
 
-<img src="assets/logo.png" width="210" alt="codex-sky-rs" />
+<img src="assets/logo.png" width="260" alt="sky-computer-use-rs" />
 
-<h1>codex-sky-rs</h1>
+<h1>sky-computer-use-rs</h1>
 
 <p>
-  <strong>Full 1-to-1 Rust reimplementation of Codex Sky Computer Use</strong><br />
+  <strong>OpenAI Codex's Sky Computer Use, rebuilt 1-to-1 in Rust — works on every AI coding harness.</strong><br />
   <code>sky_linux</code> &middot; <code>sky_mac</code> &middot; <code>sky_windows</code> &middot; <code>@oai/sky</code> &middot; <code>@oai/cua</code> &middot; <code>node_repl</code> &middot; <code>@oai/cua-repl</code>
 </p>
 
 <p>
-  <a href="https://github.com/KawaseDev/codex-sky-rs/releases/latest"><img src="https://img.shields.io/github/v/release/KawaseDev/codex-sky-rs?style=for-the-badge&color=F97316&logo=github" alt="Latest Release" /></a>
-  <a href="https://github.com/KawaseDev/codex-sky-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KawaseDev/codex-sky-rs/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI" /></a>
+  <a href="https://github.com/KawaseDev/sky-computer-use-rs/releases/latest"><img src="https://img.shields.io/github/v/release/KawaseDev/sky-computer-use-rs?style=for-the-badge&color=F97316&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/KawaseDev/sky-computer-use-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KawaseDev/sky-computer-use-rs/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2024" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Wayland-Hyprland-22D3EE?style=for-the-badge&logo=wayland&logoColor=black" alt="Wayland / Hyprland" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/X11-Pure_Rust_x11rb-334155?style=for-the-badge&logo=xorg&logoColor=white" alt="X11 Pure Rust" /></a>
@@ -39,50 +39,50 @@
 
 ## One-Line Install (Every Harness)
 
-No manual JSON or TOML editing required — the installer downloads prebuilt binaries from [GitHub Releases](https://github.com/KawaseDev/codex-sky-rs/releases/latest) (falling back to Cargo if needed), installs the `codex-sky` skill, and registers the MCP server automatically.
+No manual JSON or TOML editing required — the installer downloads prebuilt binaries from [GitHub Releases](https://github.com/KawaseDev/sky-computer-use-rs/releases/latest) (falling back to Cargo if needed), installs the `codex-sky` skill, and registers the MCP server automatically.
 
 ### Auto-Detect Every Installed Harness
 
 **Linux / macOS:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh | bash -s -- --all
+curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh | bash -s -- --all
 ```
 
 **Windows (PowerShell):**
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -All
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -All
 ```
 
 ### Per-Harness Commands
 
 | Harness | Linux / macOS One-Liner | Windows PowerShell One-Liner |
 | :--- | :--- | :--- |
-| **Antigravity** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --antigravity` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Antigravity` |
-| **Codex CLI / App** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --codex` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Codex` |
-| **Claude Code** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --claude-code` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -ClaudeCode` |
-| **Claude Desktop** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --claude-desktop` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -ClaudeDesktop` |
-| **Cursor** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --cursor` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Cursor` |
-| **Windsurf** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --windsurf` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Windsurf` |
-| **OpenCode** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --opencode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -OpenCode` |
-| **Gemini CLI** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --gemini` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Gemini` |
-| **Zed** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --zed` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Zed` |
-| **VS Code (Copilot)** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --vscode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -VSCode` |
+| **Antigravity** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --antigravity` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Antigravity` |
+| **Codex CLI / App** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --codex` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Codex` |
+| **Claude Code** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --claude-code` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -ClaudeCode` |
+| **Claude Desktop** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --claude-desktop` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -ClaudeDesktop` |
+| **Cursor** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --cursor` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Cursor` |
+| **Windsurf** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --windsurf` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Windsurf` |
+| **OpenCode** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --opencode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -OpenCode` |
+| **Gemini CLI** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --gemini` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Gemini` |
+| **Zed** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --zed` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Zed` |
+| **VS Code (Copilot)** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh \| bash -s -- --vscode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -VSCode` |
 
 Combine any flags (`--antigravity --codex --claude-code --cursor`), pin a tag (`--version v0.1.0`), build from source (`--from-source`), or cleanly remove everything:
 
 ```bash
 # Linux / macOS uninstall
-curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh | bash -s -- --uninstall
+curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh | bash -s -- --uninstall
 
 # Windows PowerShell uninstall
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -Uninstall
 ```
 
 ---
 
-## Why `codex-sky-rs`
+## Why `sky-computer-use-rs`
 
-OpenAI's official Codex Sky Computer Use stack (`cua_node`) ships separate closed-source per-OS helpers plus a multi-package Node runtime (X11-only on Linux). `codex-sky-rs` rebuilds the **entire cross-platform stack 1-to-1 in Rust 2024**:
+OpenAI's official Codex Sky Computer Use stack (`cua_node`) is locked inside Codex Desktop and ships separate closed-source per-OS helpers (X11-only on Linux). `sky-computer-use-rs` rebuilds the **entire cross-platform stack 1-to-1 in Rust 2024** so you can run Codex's Sky Computer Use natively on **any AI coding harness** (Antigravity, Codex, Claude Code, Claude Desktop, Cursor, Windsurf, OpenCode, Gemini CLI, Zed, VS Code):
 
 - **True 240 Hz liquid-glass second cursor on X11 & Wayland/Hyprland** — renders the exact frosted-glass vector cursor (`tiny-skia` + 3-pass Kovesi Gaussian fog halo + 240 Hz Velocity Verlet spring physics + curved Bezier paths + velocity tilt/squash-stretch + `0.7x` press scale) over a click-through `zwlr_layer_shell_v1` overlay on Wayland/Hyprland (and ARGB `XShape` overlay on X11) without hijacking your real OS cursor.
 - **Zero C `libX11` / `libdbus` / `libatspi` deps** — X11 (`XTEST`, `SendEvent`, `XComposite`, `XFixes`, `XRender`, `XShape`), D-Bus 1.0 (`SASL EXTERNAL`, Unix & abstract sockets), and AT-SPI2 are written in pure Rust.

@@ -75,7 +75,7 @@ jobs:
           cp skills/codex-sky/SKILL.md dist/stage/SKILL.md
           cp skills/codex-sky/SKILL.md dist/stage/skills/codex-sky/SKILL.md
           cp install.sh README.md LICENSE dist/stage/
-          tar -czf "dist/codex-sky-rs-${{ matrix.target }}.tar.gz" -C dist/stage .
+          tar -czf "dist/sky-computer-use-rs-${{ matrix.target }}.tar.gz" -C dist/stage .
 
       - name: Package archive (Windows)
         if: matrix.archive == 'zip'
@@ -88,12 +88,12 @@ jobs:
           Copy-Item skills/codex-sky/SKILL.md dist/stage/SKILL.md
           Copy-Item skills/codex-sky/SKILL.md dist/stage/skills/codex-sky/SKILL.md
           Copy-Item install.ps1, README.md, LICENSE dist/stage/
-          Compress-Archive -Path dist/stage/* -DestinationPath "dist/codex-sky-rs-${{ matrix.target }}.zip" -Force
+          Compress-Archive -Path dist/stage/* -DestinationPath "dist/sky-computer-use-rs-${{ matrix.target }}.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.target }}
-          path: dist/codex-sky-rs-*
+          path: dist/sky-computer-use-rs-*
 
   publish:
     name: Publish GitHub Release
@@ -110,7 +110,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd artifacts
-          sha256sum codex-sky-rs-* > SHA256SUMS.txt
+          sha256sum sky-computer-use-rs-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create or update GitHub Release
@@ -122,6 +122,6 @@ jobs:
             gh release upload "$TAG" artifacts/* --clobber
           else
             gh release create "$TAG" artifacts/* \
-              --title "codex-sky-rs $TAG" \
+              --title "sky-computer-use-rs $TAG" \
               --generate-notes
           fi

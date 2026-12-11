@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug or parity mismatch in codex-sky-rs
+about: Report a bug or parity mismatch in sky-computer-use-rs
 title: "fix(<crate>): "
 labels: bug
 ---

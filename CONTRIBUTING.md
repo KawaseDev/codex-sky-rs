@@ -1,12 +1,12 @@
-# Contributing to `codex-sky-rs`
+# Contributing to `sky-computer-use-rs`
 
 PRs, bug reports, platform testing, and parity improvements are always welcome!
 
 ## Quick Start
 
 ```bash
-git clone https://github.com/KawaseDev/codex-sky-rs.git
-cd codex-sky-rs
+git clone https://github.com/KawaseDev/sky-computer-use-rs.git
+cd sky-computer-use-rs
 cargo test --workspace
 ```
 

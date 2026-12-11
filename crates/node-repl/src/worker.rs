@@ -818,6 +818,19 @@ const BASELINE_KERNEL_ENV_VARS: &[&str] = &[
     "DISPLAY",
     "WAYLAND_DISPLAY",
     "XDG_RUNTIME_DIR",
+    // Required by Node.js / libuv / Win32 on Windows:
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "COMSPEC",
+    "PATHEXT",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
 ];
 
 pub type ServiceFuture<'a> =
@@ -1467,7 +1480,16 @@ impl JsRuntimeManager {
 
     fn build_sanitized_kernel_env(&self, extra_module_dirs: &[PathBuf]) -> HashMap<String, String> {
         let mut env = HashMap::new();
-        let host_env: HashMap<String, String> = std::env::vars().collect();
+        let host_env: Vec<(String, String)> = std::env::vars().collect();
+        let find_host_env = |target: &str| -> Option<(String, String)> {
+            if let Some((k, v)) = host_env.iter().find(|(k, _)| k == target) {
+                return Some((k.clone(), v.clone()));
+            }
+            host_env
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(target))
+                .map(|(k, v)| (k.clone(), v.clone()))
+        };
 
         let is_stripped = |key: &str| {
             STRIPPED_KERNEL_ENV_VARS
@@ -1477,8 +1499,8 @@ impl JsRuntimeManager {
 
         for &key in BASELINE_KERNEL_ENV_VARS {
             if !is_stripped(key) {
-                if let Some(val) = host_env.get(key) {
-                    env.insert(key.to_string(), val.clone());
+                if let Some((actual_key, val)) = find_host_env(key) {
+                    env.insert(actual_key, val);
                 }
             }
         }
@@ -1487,8 +1509,8 @@ impl JsRuntimeManager {
         for key in &self.config.untrusted_env_allowlist {
             if !is_stripped(key) {
                 allowlisted_names.push(key.clone());
-                if let Some(val) = host_env.get(key) {
-                    env.insert(key.clone(), val.clone());
+                if let Some((_, val)) = find_host_env(key) {
+                    env.insert(key.clone(), val);
                 }
             }
         }

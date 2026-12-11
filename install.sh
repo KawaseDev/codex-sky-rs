@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO_SLUG="KawaseDev/codex-sky-rs"
+REPO_SLUG="KawaseDev/sky-computer-use-rs"
 RAW_BASE="https://raw.githubusercontent.com/${REPO_SLUG}/main"
 BIN_DIR="${HOME}/.local/bin"
 AGENTS_SKILL_DIR="${HOME}/.agents/skills/codex-sky"
@@ -22,14 +22,14 @@ HARNESSES=()
 
 usage() {
   cat << 'EOF'
-codex-sky-rs installer (Linux & macOS)
+sky-computer-use-rs installer (Linux & macOS)
 
 Downloads prebuilt release binaries (or builds from source in a local clone / --from-source),
 installs binaries into ~/.local/bin, installs the codex-sky skill, and auto-configures MCP
 entries for your chosen AI coding harnesses — zero manual JSON/TOML editing required.
 
 Usage:
-  curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh | bash -s -- [OPTIONS]
+  curl -fsSL https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.sh | bash -s -- [OPTIONS]
   ./install.sh [OPTIONS]
 
 Harness Targets (combine any, or pass --all):
@@ -89,7 +89,7 @@ ARCH_RAW="$(uname -m)"
 case "${OS_RAW}" in
   Linux) OS_KIND="linux" ;;
   Darwin) OS_KIND="macos" ;;
-  *) echo "[codex-sky-rs] unsupported OS: ${OS_RAW} (use install.ps1 on Windows)" >&2; exit 1 ;;
+  *) echo "[sky-computer-use-rs] unsupported OS: ${OS_RAW} (use install.ps1 on Windows)" >&2; exit 1 ;;
 esac
 
 case "${OS_KIND}:${ARCH_RAW}" in
@@ -97,11 +97,11 @@ case "${OS_KIND}:${ARCH_RAW}" in
   linux:aarch64|linux:arm64) TARGET_TRIPLE="aarch64-unknown-linux-gnu"; PLATFORM_BIN="sky_linux" ;;
   macos:arm64|macos:aarch64) TARGET_TRIPLE="aarch64-apple-darwin"; PLATFORM_BIN="sky_mac" ;;
   macos:x86_64) TARGET_TRIPLE="x86_64-apple-darwin"; PLATFORM_BIN="sky_mac" ;;
-  *) echo "[codex-sky-rs] unsupported platform: ${OS_RAW}/${ARCH_RAW}" >&2; exit 1 ;;
+  *) echo "[sky-computer-use-rs] unsupported platform: ${OS_RAW}/${ARCH_RAW}" >&2; exit 1 ;;
 esac
 
 if [[ "${UNINSTALL}" -eq 1 ]]; then
-  echo "[codex-sky-rs] uninstalling binaries, skills, and MCP entries..."
+  echo "[sky-computer-use-rs] uninstalling binaries, skills, and MCP entries..."
   rm -f "${BIN_DIR}/sky_linux" "${BIN_DIR}/sky_mac" "${BIN_DIR}/node_repl" "${BIN_DIR}/cua_repl"
   rm -rf "${AGENTS_SKILL_DIR}" "${GEMINI_SKILLS_DIR}/codex-sky" "${HOME}/.claude/skills/codex-sky" "${HOME}/.codex/skills/codex-sky"
   python3 - "${OS_KIND}" << 'PY'
@@ -156,7 +156,7 @@ if codex_toml.exists():
         codex_toml.write_text(new_text.rstrip() + "\n", encoding="utf-8")
         print(f"  - removed codex-sky from {codex_toml}")
 PY
-  echo "[codex-sky-rs] uninstalled cleanly."
+  echo "[sky-computer-use-rs] uninstalled cleanly."
   exit 0
 fi
 
@@ -171,7 +171,7 @@ fi
 install_from_local_repo() {
   local repo="$1"
   if [[ "${SKIP_BUILD}" -eq 0 ]]; then
-    echo "[codex-sky-rs] building release binaries (${PLATFORM_BIN}, node_repl, cua_repl)..."
+    echo "[sky-computer-use-rs] building release binaries (${PLATFORM_BIN}, node_repl, cua_repl)..."
     cargo build --release --manifest-path "${repo}/Cargo.toml" -p "${PLATFORM_BIN//_/-}" -p node-repl -p cua-repl
   fi
   mkdir -p "${BIN_DIR}"
@@ -182,7 +182,7 @@ install_from_local_repo() {
 }
 
 try_install_from_release() {
-  local asset_name="codex-sky-rs-${TARGET_TRIPLE}.tar.gz"
+  local asset_name="sky-computer-use-rs-${TARGET_TRIPLE}.tar.gz"
   local url
   if [[ "${RELEASE_TAG}" == "latest" ]]; then
     url="https://github.com/${REPO_SLUG}/releases/latest/download/${asset_name}"
@@ -190,7 +190,7 @@ try_install_from_release() {
     url="https://github.com/${REPO_SLUG}/releases/download/${RELEASE_TAG}/${asset_name}"
   fi
 
-  echo "[codex-sky-rs] downloading prebuilt release (${TARGET_TRIPLE}) from ${url}..."
+  echo "[sky-computer-use-rs] downloading prebuilt release (${TARGET_TRIPLE}) from ${url}..."
   if ! curl -fsSL --retry 2 -o "${TEMP_WORK}/${asset_name}" "${url}"; then
     return 1
   fi
@@ -200,7 +200,7 @@ try_install_from_release() {
 
   for bin in "${PLATFORM_BIN}" node_repl cua_repl; do
     if [[ ! -f "${TEMP_WORK}/extract/${bin}" ]]; then
-      echo "[codex-sky-rs] archive missing binary: ${bin}" >&2
+      echo "[sky-computer-use-rs] archive missing binary: ${bin}" >&2
       return 1
     fi
     install -m 755 "${TEMP_WORK}/extract/${bin}" "${BIN_DIR}/${bin}"
@@ -222,15 +222,15 @@ if [[ "${FROM_SOURCE}" -eq 1 || ( "${IN_LOCAL_REPO}" -eq 1 && "${RELEASE_TAG}" =
   if [[ "${IN_LOCAL_REPO}" -eq 1 ]]; then
     install_from_local_repo "${SCRIPT_DIR}"
   else
-    echo "[codex-sky-rs] cloning ${REPO_SLUG} to build from source..."
+    echo "[sky-computer-use-rs] cloning ${REPO_SLUG} to build from source..."
     git clone --depth 1 "https://github.com/${REPO_SLUG}.git" "${TEMP_WORK}/src"
     install_from_local_repo "${TEMP_WORK}/src"
   fi
 else
   if ! try_install_from_release; then
-    echo "[codex-sky-rs] prebuilt archive for ${TARGET_TRIPLE} unavailable; falling back to source build..."
+    echo "[sky-computer-use-rs] prebuilt archive for ${TARGET_TRIPLE} unavailable; falling back to source build..."
     command -v cargo >/dev/null 2>&1 || {
-      echo "[codex-sky-rs] cargo is required to build from source (https://rustup.rs)" >&2
+      echo "[sky-computer-use-rs] cargo is required to build from source (https://rustup.rs)" >&2
       exit 1
     }
     git clone --depth 1 "https://github.com/${REPO_SLUG}.git" "${TEMP_WORK}/src"
@@ -238,13 +238,13 @@ else
   fi
 fi
 
-echo "[codex-sky-rs] installing skill..."
+echo "[sky-computer-use-rs] installing skill..."
 mkdir -p "${AGENTS_SKILL_DIR}" "${GEMINI_SKILLS_DIR}"
 install -m 644 "${SKILL_SRC}" "${AGENTS_SKILL_DIR}/SKILL.md"
 ln -sfn "${AGENTS_SKILL_DIR}" "${GEMINI_SKILLS_DIR}/codex-sky"
 
 if [[ "${BINARIES_ONLY}" -eq 1 ]]; then
-  echo "[codex-sky-rs] installed binaries into ${BIN_DIR} and skill into ${AGENTS_SKILL_DIR}."
+  echo "[sky-computer-use-rs] installed binaries into ${BIN_DIR} and skill into ${AGENTS_SKILL_DIR}."
   exit 0
 fi
 
@@ -377,11 +377,11 @@ for h in targets:
         if patch_json(p, "servers", {"type": "stdio", "command": cua_cmd, "args": [], "env": env_block}):
             configured.append(f"vscode ({p})")
 
-print("[codex-sky-rs] installed binaries:")
+print("[sky-computer-use-rs] installed binaries:")
 print(f"  - {bin_dir}/{platform_bin}")
 print(f"  - {bin_dir}/node_repl")
 print(f"  - {bin_dir}/cua_repl")
-print("[codex-sky-rs] configured harnesses:")
+print("[sky-computer-use-rs] configured harnesses:")
 if configured:
     for item in configured:
         print(f"  - {item}")

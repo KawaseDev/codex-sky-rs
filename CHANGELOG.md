@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `codex-sky-rs` are documented here.
+All notable changes to `sky-computer-use-rs` are documented here.
 
 ## [v0.1.0] - 2026-12-11
 

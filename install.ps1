@@ -1,11 +1,11 @@
 <#
 .SYNOPSIS
-  Zero-config installer for codex-sky-rs on Windows (downloads prebuilt release binaries
+  Zero-config installer for sky-computer-use-rs on Windows (downloads prebuilt release binaries
   or builds from source, installs skills, and registers MCP configs across all harnesses).
 
 .EXAMPLE
-  irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1 | iex
-  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -All
+  irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1 | iex
+  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/sky-computer-use-rs/main/install.ps1))) -All
   .\install.ps1 -Antigravity -Codex -ClaudeCode -Cursor
   .\install.ps1 -Uninstall
 #>
@@ -31,7 +31,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoSlug = "KawaseDev/codex-sky-rs"
+$RepoSlug = "KawaseDev/sky-computer-use-rs"
 $RawBase = "https://raw.githubusercontent.com/$RepoSlug/main"
 $BinDir = Join-Path $env:LOCALAPPDATA "codex-sky\bin"
 $SkillDir = Join-Path $HOME ".agents\skills\codex-sky"
@@ -80,7 +80,7 @@ function Remove-JsonMcpEntry {
 }
 
 if ($Uninstall) {
-    Write-Host "[codex-sky-rs] uninstalling binaries, skills, and MCP entries..."
+    Write-Host "[sky-computer-use-rs] uninstalling binaries, skills, and MCP entries..."
     Remove-Item -Force -ErrorAction SilentlyContinue `
         (Join-Path $BinDir "sky_windows.exe"), `
         (Join-Path $BinDir "node_repl.exe"), `
@@ -110,7 +110,7 @@ if ($Uninstall) {
             Write-Host "  - removed codex-sky from $codexToml"
         }
     }
-    Write-Host "[codex-sky-rs] uninstalled cleanly."
+    Write-Host "[sky-computer-use-rs] uninstalled cleanly."
     exit 0
 }
 
@@ -127,17 +127,17 @@ try {
         $SrcDir = $LocalRepo
         if (-not $SrcDir) {
             $SrcDir = Join-Path $TempDir "src"
-            Write-Host "[codex-sky-rs] cloning $RepoSlug..."
+            Write-Host "[sky-computer-use-rs] cloning $RepoSlug..."
             git clone --depth 1 "https://github.com/$RepoSlug.git" $SrcDir
         }
-        Write-Host "[codex-sky-rs] building release binaries with cargo..."
+        Write-Host "[sky-computer-use-rs] building release binaries with cargo..."
         cargo build --release --manifest-path (Join-Path $SrcDir "Cargo.toml") -p sky-windows -p node-repl -p cua-repl
         foreach ($bin in @("sky_windows.exe", "node_repl.exe", "cua_repl.exe")) {
             Copy-Item -Force (Join-Path $SrcDir "target\release\$bin") (Join-Path $BinDir $bin)
         }
         $SkillSrc = Join-Path $SrcDir "skills\codex-sky\SKILL.md"
     } else {
-        $Asset = "codex-sky-rs-$TargetTriple.zip"
+        $Asset = "sky-computer-use-rs-$TargetTriple.zip"
         $Url = if ($Version -eq "latest") {
             "https://github.com/$RepoSlug/releases/latest/download/$Asset"
         } else {
@@ -145,7 +145,7 @@ try {
         }
         $ZipPath = Join-Path $TempDir $Asset
         $ExtractDir = Join-Path $TempDir "extract"
-        Write-Host "[codex-sky-rs] downloading prebuilt release from $Url..."
+        Write-Host "[sky-computer-use-rs] downloading prebuilt release from $Url..."
         try {
             Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
             Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
@@ -158,7 +158,7 @@ try {
                 $SkillSrc = Join-Path $ExtractDir "skills\codex-sky\SKILL.md"
             }
         } catch {
-            Write-Host "[codex-sky-rs] prebuilt archive unavailable; falling back to cargo source build..."
+            Write-Host "[sky-computer-use-rs] prebuilt archive unavailable; falling back to cargo source build..."
             $SrcDir = Join-Path $TempDir "src"
             git clone --depth 1 "https://github.com/$RepoSlug.git" $SrcDir
             cargo build --release --manifest-path (Join-Path $SrcDir "Cargo.toml") -p sky-windows -p node-repl -p cua-repl
@@ -182,7 +182,7 @@ try {
     Copy-Item -Force $SkillSrc (Join-Path $GeminiSkillDir "SKILL.md")
 
     if ($BinariesOnly) {
-        Write-Host "[codex-sky-rs] installed binaries into $BinDir and skill into $SkillDir."
+        Write-Host "[sky-computer-use-rs] installed binaries into $BinDir and skill into $SkillDir."
         exit 0
     }
 
@@ -301,8 +301,8 @@ try {
         }
     }
 
-    Write-Host "[codex-sky-rs] installed binaries into $BinDir"
-    Write-Host "[codex-sky-rs] configured harnesses:"
+    Write-Host "[sky-computer-use-rs] installed binaries into $BinDir"
+    Write-Host "[sky-computer-use-rs] configured harnesses:"
     if ($Configured.Count -gt 0) {
         foreach ($c in $Configured) { Write-Host "  - $c" }
     } else {

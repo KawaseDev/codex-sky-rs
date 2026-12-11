@@ -32,12 +32,12 @@ jobs:
             platform_pkg: sky-linux
             platform_bin: sky_linux
             archive: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             platform_pkg: sky-mac
             platform_bin: sky_mac
             archive: tar.gz
-          - os: macos-15-intel
+          - os: macos-latest
             target: x86_64-apple-darwin
             platform_pkg: sky-mac
             platform_bin: sky_mac

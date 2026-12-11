@@ -1,24 +1,26 @@
 use std::collections::HashMap;
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
-use tokio::net::unix::OwnedWriteHalf;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use crate::protocol::TrustedWorkerRequest;
 
+type DynAsyncWriter = Box<dyn AsyncWrite + Unpin + Send>;
+
 struct PipeEntry {
-    writer: Arc<Mutex<OwnedWriteHalf>>,
+    writer: Arc<Mutex<DynAsyncWriter>>,
     reader_abort: AbortHandle,
 }
 
-/// Async broker for trusted-worker Unix domain socket pipes.
+/// Async broker for trusted-worker native IPC pipes (Unix domain sockets on Unix,
+/// Windows Named Pipes on Windows).
 #[derive(Clone)]
 pub struct NativePipeBroker {
     pipes: Arc<Mutex<HashMap<String, PipeEntry>>>,
@@ -43,55 +45,22 @@ impl NativePipeBroker {
         socket_path: &str,
         timeout_ms: Option<u64>,
     ) -> Result<String, String> {
-        let path = Path::new(socket_path);
-        if !path.is_absolute() {
-            return Err(format!(
-                "Native pipe path must be absolute: '{socket_path}'"
-            ));
-        }
-
-        let meta = tokio::fs::metadata(path)
-            .await
-            .map_err(|e| format!("Failed to stat native pipe socket '{socket_path}': {e}"))?;
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::FileTypeExt as _;
-            if !meta.file_type().is_socket() {
-                return Err(format!(
-                    "Native pipe path is not a Unix domain socket: '{socket_path}'"
-                ));
-            }
-        }
-
         let connect_timeout = timeout_ms
             .map(Duration::from_millis)
             .or(self.default_connect_timeout);
 
-        let stream = match connect_timeout {
-            Some(dur) => tokio::time::timeout(dur, UnixStream::connect(path))
-                .await
-                .map_err(|_| {
-                    format!(
-                        "Timed out connecting to native pipe socket '{socket_path}' after {}ms",
-                        dur.as_millis()
-                    )
-                })?
-                .map_err(|e| format!("Failed to connect to native pipe '{socket_path}': {e}"))?,
-            None => UnixStream::connect(path)
-                .await
-                .map_err(|e| format!("Failed to connect to native pipe '{socket_path}': {e}"))?,
-        };
+        let (read_half, write_half) =
+            connect_platform_pipe(socket_path, connect_timeout).await?;
 
-        let (mut read_half, write_half) = stream.into_split();
         let pipe_id = Uuid::new_v4().to_string();
-        let writer = Arc::new(Mutex::new(write_half));
+        let writer: Arc<Mutex<DynAsyncWriter>> = Arc::new(Mutex::new(write_half));
 
         let pipes_ref = Arc::clone(&self.pipes);
         let event_tx = self.event_tx.clone();
         let reader_pipe_id = pipe_id.clone();
 
         let handle = tokio::spawn(async move {
+            let mut read_half = read_half;
             let mut buf = vec![0u8; 64 * 1024];
             let close_err = loop {
                 match read_half.read(&mut buf).await {
@@ -170,4 +139,86 @@ impl NativePipeBroker {
             let _ = w.shutdown().await;
         }
     }
+}
+
+#[cfg(unix)]
+async fn connect_platform_pipe(
+    socket_path: &str,
+    connect_timeout: Option<Duration>,
+) -> Result<(Box<dyn AsyncRead + Unpin + Send>, DynAsyncWriter), String> {
+    use std::os::unix::fs::FileTypeExt as _;
+    use tokio::net::UnixStream;
+
+    let path = Path::new(socket_path);
+    if !path.is_absolute() {
+        return Err(format!(
+            "Native pipe path must be absolute: '{socket_path}'"
+        ));
+    }
+
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| format!("Failed to stat native pipe socket '{socket_path}': {e}"))?;
+
+    if !meta.file_type().is_socket() {
+        return Err(format!(
+            "Native pipe path is not a Unix domain socket: '{socket_path}'"
+        ));
+    }
+
+    let stream = match connect_timeout {
+        Some(dur) => tokio::time::timeout(dur, UnixStream::connect(path))
+            .await
+            .map_err(|_| {
+                format!(
+                    "Timed out connecting to native pipe socket '{socket_path}' after {}ms",
+                    dur.as_millis()
+                )
+            })?
+            .map_err(|e| format!("Failed to connect to native pipe '{socket_path}': {e}"))?,
+        None => UnixStream::connect(path)
+            .await
+            .map_err(|e| format!("Failed to connect to native pipe '{socket_path}': {e}"))?,
+    };
+
+    let (read_half, write_half) = stream.into_split();
+    Ok((Box::new(read_half), Box::new(write_half)))
+}
+
+#[cfg(windows)]
+async fn connect_platform_pipe(
+    socket_path: &str,
+    connect_timeout: Option<Duration>,
+) -> Result<(Box<dyn AsyncRead + Unpin + Send>, DynAsyncWriter), String> {
+    use tokio::net::windows::named_pipe::ClientOptions;
+
+    if socket_path.trim().is_empty() {
+        return Err("Native pipe path must not be empty".to_string());
+    }
+
+    let deadline = connect_timeout.map(|d| tokio::time::Instant::now() + d);
+    let client = loop {
+        match ClientOptions::new().open(socket_path) {
+            Ok(c) => break c,
+            Err(e) if e.raw_os_error() == Some(231) => {
+                // ERROR_PIPE_BUSY: wait briefly and retry until deadline
+                if let Some(dl) = deadline {
+                    if tokio::time::Instant::now() >= dl {
+                        return Err(format!(
+                            "Timed out connecting to Windows named pipe '{socket_path}'"
+                        ));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Failed to connect to Windows named pipe '{socket_path}': {e}"
+                ));
+            }
+        }
+    };
+
+    let (read_half, write_half) = tokio::io::split(client);
+    Ok((Box::new(read_half), Box::new(write_half)))
 }

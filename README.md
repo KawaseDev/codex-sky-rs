@@ -13,10 +13,10 @@
 
 <p>
   <a href="https://github.com/KawaseDev/codex-sky-rs/releases/latest"><img src="https://img.shields.io/github/v/release/KawaseDev/codex-sky-rs?style=for-the-badge&color=F97316&logo=github" alt="Latest Release" /></a>
+  <a href="https://github.com/KawaseDev/codex-sky-rs/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/KawaseDev/codex-sky-rs/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2024" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Wayland-Hyprland-22D3EE?style=for-the-badge&logo=wayland&logoColor=black" alt="Wayland / Hyprland" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/X11-Pure_Rust_x11rb-334155?style=for-the-badge&logo=xorg&logoColor=white" alt="X11 Pure Rust" /></a>
-  <a href="#architecture"><img src="https://img.shields.io/badge/AT--SPI2-Pure_Rust_D--Bus-10B981?style=for-the-badge" alt="AT-SPI2 Pure Rust" /></a>
   <a href="#one-line-install-every-harness"><img src="https://img.shields.io/badge/MCP-2025--11--25-6366F1?style=for-the-badge" alt="MCP 2025-11-25" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-EAB308?style=for-the-badge" alt="MIT License" /></a>
 </p>
@@ -27,7 +27,8 @@
   <a href="#architecture">Architecture</a> &bull;
   <a href="#workspace-crates">Crates &amp; Binaries</a> &bull;
   <a href="#usage--js-api">JS API</a> &bull;
-  <a href="#environment-variables">Env Vars</a>
+  <a href="CONTRIBUTING.md">Contributing</a> &bull;
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <br />
@@ -344,7 +345,7 @@ All **168 unit & integration tests** pass across all **8 crates**, and `scripts/
 
 ## Contributing
 
-PRs, issues, bug reports, and platform improvements (especially testing on macOS, Windows, and additional Wayland compositors) are very welcome!
+PRs, issues, bug reports, and platform improvements (especially testing on macOS, Windows, and additional Wayland compositors) are very welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
 
 1. Fork the repo and create a branch off `main`.
 2. Run `cargo test --workspace` (and `python3 scripts/verify_parity.py` on Linux if applicable).

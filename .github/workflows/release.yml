@@ -1,0 +1,127 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build & upload assets to (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            platform_pkg: sky-linux
+            platform_bin: sky_linux
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            platform_pkg: sky-linux
+            platform_bin: sky_linux
+            archive: tar.gz
+          - os: macos-14
+            target: aarch64-apple-darwin
+            platform_pkg: sky-mac
+            platform_bin: sky_mac
+            archive: tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            platform_pkg: sky-mac
+            platform_bin: sky_mac
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            platform_pkg: sky-windows
+            platform_bin: sky_windows.exe
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binaries
+        shell: bash
+        run: |
+          cargo build --release --target ${{ matrix.target }} \
+            -p ${{ matrix.platform_pkg }} \
+            -p node-repl \
+            -p cua-repl
+
+      - name: Package archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist/stage/skills/codex-sky
+          cp "target/${{ matrix.target }}/release/${{ matrix.platform_bin }}" dist/stage/
+          cp "target/${{ matrix.target }}/release/node_repl" dist/stage/
+          cp "target/${{ matrix.target }}/release/cua_repl" dist/stage/
+          cp skills/codex-sky/SKILL.md dist/stage/SKILL.md
+          cp skills/codex-sky/SKILL.md dist/stage/skills/codex-sky/SKILL.md
+          cp install.sh README.md LICENSE dist/stage/
+          tar -czf "dist/codex-sky-rs-${{ matrix.target }}.tar.gz" -C dist/stage .
+
+      - name: Package archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/stage/skills/codex-sky | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.platform_bin }}" dist/stage/
+          Copy-Item "target/${{ matrix.target }}/release/node_repl.exe" dist/stage/
+          Copy-Item "target/${{ matrix.target }}/release/cua_repl.exe" dist/stage/
+          Copy-Item skills/codex-sky/SKILL.md dist/stage/SKILL.md
+          Copy-Item skills/codex-sky/SKILL.md dist/stage/skills/codex-sky/SKILL.md
+          Copy-Item install.ps1, README.md, LICENSE dist/stage/
+          Compress-Archive -Path dist/stage/* -DestinationPath "dist/codex-sky-rs-${{ matrix.target }}.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/codex-sky-rs-*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum codex-sky-rs-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --clobber
+          else
+            gh release create "$TAG" artifacts/* \
+              --title "codex-sky-rs $TAG" \
+              --generate-notes
+          fi

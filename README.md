@@ -8,21 +8,22 @@
 
 <p>
   <strong>Full 1-to-1 Rust reimplementation of Codex Sky Computer Use</strong><br />
-  <code>sky_linux</code> &middot; <code>@oai/sky</code> &middot; <code>@oai/cua</code> &middot; <code>node_repl</code> &middot; <code>@oai/cua-repl</code>
+  <code>sky_linux</code> &middot; <code>sky_mac</code> &middot; <code>sky_windows</code> &middot; <code>@oai/sky</code> &middot; <code>@oai/cua</code> &middot; <code>node_repl</code> &middot; <code>@oai/cua-repl</code>
 </p>
 
 <p>
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024_Edition-F97316?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2024" /></a>
+  <a href="https://github.com/KawaseDev/codex-sky-rs/releases/latest"><img src="https://img.shields.io/github/v/release/KawaseDev/codex-sky-rs?style=for-the-badge&color=F97316&logo=github" alt="Latest Release" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2024_Edition-EA580C?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2024" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/Wayland-Hyprland-22D3EE?style=for-the-badge&logo=wayland&logoColor=black" alt="Wayland / Hyprland" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/X11-Pure_Rust_x11rb-334155?style=for-the-badge&logo=xorg&logoColor=white" alt="X11 Pure Rust" /></a>
   <a href="#architecture"><img src="https://img.shields.io/badge/AT--SPI2-Pure_Rust_D--Bus-10B981?style=for-the-badge" alt="AT-SPI2 Pure Rust" /></a>
-  <a href="#harness-install-guides"><img src="https://img.shields.io/badge/MCP-2025--11--25-6366F1?style=for-the-badge" alt="MCP 2025-11-25" /></a>
+  <a href="#one-line-install-every-harness"><img src="https://img.shields.io/badge/MCP-2025--11--25-6366F1?style=for-the-badge" alt="MCP 2025-11-25" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-EAB308?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="#quick-install">Quick Install</a> &bull;
-  <a href="#harness-install-guides">Harness Guides (10)</a> &bull;
+  <a href="#one-line-install-every-harness">One-Line Install</a> &bull;
+  <a href="#per-harness-commands">All 10 Harnesses</a> &bull;
   <a href="#architecture">Architecture</a> &bull;
   <a href="#workspace-crates">Crates &amp; Binaries</a> &bull;
   <a href="#usage--js-api">JS API</a> &bull;
@@ -35,15 +36,57 @@
 
 ---
 
+## One-Line Install (Every Harness)
+
+No manual JSON or TOML editing required — the installer downloads prebuilt binaries from [GitHub Releases](https://github.com/KawaseDev/codex-sky-rs/releases/latest) (falling back to Cargo if needed), installs the `codex-sky` skill, and registers the MCP server automatically.
+
+### Auto-Detect Every Installed Harness
+
+**Linux / macOS:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh | bash -s -- --all
+```
+
+**Windows (PowerShell):**
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -All
+```
+
+### Per-Harness Commands
+
+| Harness | Linux / macOS One-Liner | Windows PowerShell One-Liner |
+| :--- | :--- | :--- |
+| **Antigravity** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --antigravity` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Antigravity` |
+| **Codex CLI / App** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --codex` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Codex` |
+| **Claude Code** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --claude-code` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -ClaudeCode` |
+| **Claude Desktop** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --claude-desktop` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -ClaudeDesktop` |
+| **Cursor** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --cursor` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Cursor` |
+| **Windsurf** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --windsurf` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Windsurf` |
+| **OpenCode** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --opencode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -OpenCode` |
+| **Gemini CLI** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --gemini` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Gemini` |
+| **Zed** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --zed` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Zed` |
+| **VS Code (Copilot)** | `curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh \| bash -s -- --vscode` | `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -VSCode` |
+
+Combine any flags (`--antigravity --codex --claude-code --cursor`), pin a tag (`--version v0.1.0`), build from source (`--from-source`), or cleanly remove everything:
+
+```bash
+# Linux / macOS uninstall
+curl -fsSL https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.sh | bash -s -- --uninstall
+
+# Windows PowerShell uninstall
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/KawaseDev/codex-sky-rs/main/install.ps1))) -Uninstall
+```
+
+---
+
 ## Why `codex-sky-rs`
 
-OpenAI's official Codex Sky Computer Use stack (`cua_node`) ships as an X11-only helper binary plus a multi-package Node runtime. `codex-sky-rs` rebuilds the **entire stack 1-to-1 in Rust 2024** with zero external C X11/D-Bus/AT-SPI linkage, first-class Wayland/Hyprland support, and exact wire/asset parity:
+OpenAI's official Codex Sky Computer Use stack (`cua_node`) ships separate closed-source per-OS helpers plus a multi-package Node runtime (X11-only on Linux). `codex-sky-rs` rebuilds the **entire cross-platform stack 1-to-1 in Rust 2024**:
 
-- **1-to-1 drop-in at every layer** — `sky_linux` (drop-in for `OAI_SKY_LINUX_BIN`), `node_repl` (drop-in for `CUA_REPL_NODE_REPL_PATH`), and `cua_repl` (drop-in for `@oai/cua-repl`).
+- **True 240 Hz liquid-glass second cursor on X11 & Wayland/Hyprland** — renders the exact frosted-glass vector cursor (`tiny-skia` + 3-pass Kovesi Gaussian fog halo + 240 Hz Velocity Verlet spring physics + curved Bezier paths + velocity tilt/squash-stretch + `0.7x` press scale) over a click-through `zwlr_layer_shell_v1` overlay on Wayland/Hyprland (and ARGB `XShape` overlay on X11) without hijacking your real OS cursor.
 - **Zero C `libX11` / `libdbus` / `libatspi` deps** — X11 (`XTEST`, `SendEvent`, `XComposite`, `XFixes`, `XRender`, `XShape`), D-Bus 1.0 (`SASL EXTERNAL`, Unix & abstract sockets), and AT-SPI2 are written in pure Rust.
-- **Native Wayland/Hyprland + X11** — works on Hyprland out of the box (`OAI_SKY_LINUX_CLIENT=auto`) and auto-hydrates stripped desktop env vars (`WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`, `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`) when launched from GUI MCP hosts.
-- **In-process Rust `SkyService` + full upstream interop** — runs completely standalone with its built-in `@oai/{cua,sky}` fallback shim, or loads real upstream `@oai/cua` / `@oai/sky` / `@oai/browser-desktop` packages untouched via `NODE_REPL_NODE_MODULE_DIRS`.
-- **Exact upstream assets bundled** — includes the exact 48&times;48 cursor PNG, all 14 `@oai/cua` `tinysky-alt` docs, all 30 `@oai/cua-repl` instruction files, and all 9 `node_repl` JS worker assets (`kernel.js`, `trusted-worker.js`, `meriyah.umd.min.js`, etc.).
+- **Native Wayland/Hyprland + X11 + macOS + Windows** — supports Hyprland Lua & classic IPC, auto-hydrates stripped desktop env vars from GUI MCP hosts, plus full Rust ports of macOS `Codex Computer Use.app` (`sky_mac`) and Windows `codex-computer-use.exe` / `codex-computer-use-swift.exe` (`sky_windows`).
+- **1:1 wire & byte-level asset parity** — verified with zero diffs against upstream `sky_linux_x64` (`scripts/verify_parity.py`) and runs either **100% standalone** via in-process Rust `SkyService` or directly with upstream `@oai/cua` / `@oai/browser-desktop` via `NODE_REPL_NODE_MODULE_DIRS`.
 
 ---
 
@@ -51,72 +94,27 @@ OpenAI's official Codex Sky Computer Use stack (`cua_node`) ships as an X11-only
 
 | Requirement | Notes |
 | :--- | :--- |
-| **Rust 1.85+ (2024 Edition)** | Needed to compile from source (`rustup update stable`) |
 | **Node.js &ge; 22.22** | Used by `node_repl`'s isolated ESM VM kernel (`--experimental-vm-modules`) |
-| **Linux Desktop** | **Wayland/Hyprland** (`grim`, `wl-copy`/`wl-paste`, optional `/dev/uinput`) or **X11** (pure Rust `x11rb`) |
-| **Optional Audio** | `pactl` + `ffmpeg` (only if `SKY_ENABLE_AUDIO=1` and `NODE_REPL_ENABLE_AUDIO=1`) |
+| **Linux Desktop** | **Wayland/Hyprland** (`grim`, `wl-copy`/`wl-paste`, `/dev/uinput`) or **X11** (pure Rust `x11rb`) |
+| **Optional Audio** | `pactl` + `ffmpeg` on Linux (when `SKY_ENABLE_AUDIO=1` and `NODE_REPL_ENABLE_AUDIO=1`) |
+| **Rust 1.85+ (optional)** | Only needed if building from source (`--from-source`) |
 
 ---
 
-## Quick Install
+## Manual MCP Config Reference
 
-Clone and run `./install.sh` to build all 3 release binaries (`sky_linux`, `node_repl`, `cua_repl`), install them into `~/.local/bin`, install the `codex-sky` skill, and patch your MCP config:
+<details>
+<summary><strong>Expand manual config snippets for all 10 harnesses</strong> (only needed if you don't use <code>install.sh</code> / <code>install.ps1</code>)</summary>
 
-```bash
-git clone https://github.com/KawaseDev/codex-sky-rs.git
-cd codex-sky-rs
+Replace `/home/USER` with your `$HOME` path.
 
-# Default: build + install binaries + Antigravity MCP & skill
-./install.sh
-
-# Or target specific harnesses:
-./install.sh --antigravity --codex --claude-code --cursor --opencode
-
-# Or install into every detected harness on your machine:
-./install.sh --all
-
-# Binaries + skill only (skip touching MCP configs):
-./install.sh --binaries-only
-```
-
-Manual Cargo build & test:
-
-```bash
-cargo test --workspace
-cargo build --release --workspace
-install -m 755 target/release/{sky_linux,node_repl,cua_repl} ~/.local/bin/
-```
-
----
-
-## Harness Install Guides
-
-> Replace `/home/USER` below with your actual `$HOME` path (most MCP hosts do not expand `~` in JSON/TOML).
-
-| Harness | Config File | Format | Auto-installer Flag |
-| :--- | :--- | :--- | :--- |
-| **Antigravity** | `~/.gemini/config/mcp_config.json` | `mcpServers` JSON | `--antigravity` *(default)* |
-| **OpenAI Codex CLI / App** | `~/.codex/config.toml` | `[mcp_servers.*]` TOML | `--codex` |
-| **Claude Code** | `~/.claude.json` or `.mcp.json` | `claude mcp add` / JSON | `--claude-code` |
-| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` | `mcpServers` JSON | `--claude-desktop` |
-| **Cursor** | `~/.cursor/mcp.json` | `mcpServers` JSON | `--cursor` |
-| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` | `mcpServers` JSON | `--windsurf` |
-| **OpenCode** | `~/.config/opencode/opencode.json` | `mcp` (`local`) JSON | `--opencode` |
-| **Gemini CLI** | `~/.gemini/settings.json` | `mcpServers` JSON | `--gemini` |
-| **Zed** | `~/.config/zed/settings.json` | `context_servers` JSON | `--zed` |
-| **VS Code (Copilot)** | `~/.config/Code/User/mcp.json` or `.vscode/mcp.json` | `servers` (`stdio`) JSON | `--vscode` |
-
-### Antigravity
-
-Config path: `~/.gemini/config/mcp_config.json`
-
+- **Antigravity** (`~/.gemini/config/mcp_config.json`), **Claude Desktop** (`~/.config/Claude/claude_desktop_config.json`), **Cursor** (`~/.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`), **Gemini CLI** (`~/.gemini/settings.json`):
 ```json
 {
   "mcpServers": {
     "codex-sky": {
       "command": "/home/USER/.local/bin/cua_repl",
       "args": [],
-      "disabled": false,
       "env": {
         "CUA_REPL_ENABLED_SURFACES": "computer",
         "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
@@ -128,18 +126,7 @@ Config path: `~/.gemini/config/mcp_config.json`
 }
 ```
 
-Skill installation (done automatically by `./install.sh`):
-
-```bash
-mkdir -p ~/.agents/skills/codex-sky ~/.gemini/config/skills
-cp skills/codex-sky/SKILL.md ~/.agents/skills/codex-sky/SKILL.md
-ln -sfn ~/.agents/skills/codex-sky ~/.gemini/config/skills/codex-sky
-```
-
-### OpenAI Codex CLI / Codex Desktop
-
-Config path: `~/.codex/config.toml`
-
+- **OpenAI Codex CLI / Desktop** (`~/.codex/config.toml`):
 ```toml
 [mcp_servers.codex-sky]
 command = "/home/USER/.local/bin/cua_repl"
@@ -153,28 +140,7 @@ OAI_SKY_LINUX_BIN = "/home/USER/.local/bin/sky_linux"
 OAI_SKY_LINUX_CLIENT = "auto"
 ```
 
-> **Tip (drop-in replacement for Codex's built-in `sky_linux_x64`)**: You can also keep Codex's native `cua_repl` and simply export `OAI_SKY_LINUX_BIN=/home/USER/.local/bin/sky_linux` + `OAI_SKY_LINUX_CLIENT=auto` to get Wayland/Hyprland support inside Codex's own computer-use plugin.
-
-<details>
-<summary><strong>Claude Code</strong> (CLI or <code>~/.claude.json</code> / <code>.mcp.json</code>)</summary>
-
-Via CLI:
-
-```bash
-claude mcp add-json --scope user codex-sky '{
-  "command": "/home/USER/.local/bin/cua_repl",
-  "args": [],
-  "env": {
-    "CUA_REPL_ENABLED_SURFACES": "computer",
-    "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
-    "OAI_SKY_LINUX_BIN": "/home/USER/.local/bin/sky_linux",
-    "OAI_SKY_LINUX_CLIENT": "auto"
-  }
-}'
-```
-
-Or add to `~/.claude.json` (or project `.mcp.json`):
-
+- **Claude Code** (`~/.claude.json` or `claude mcp add-json --scope user codex-sky '...'`):
 ```json
 {
   "mcpServers": {
@@ -193,97 +159,9 @@ Or add to `~/.claude.json` (or project `.mcp.json`):
 }
 ```
 
-Optional skill install for Claude Code:
-
-```bash
-mkdir -p ~/.claude/skills/codex-sky
-cp skills/codex-sky/SKILL.md ~/.claude/skills/codex-sky/SKILL.md
-```
-
-</details>
-
-<details>
-<summary><strong>Claude Desktop</strong> (<code>~/.config/Claude/claude_desktop_config.json</code>)</summary>
-
-Config path:
-- Linux: `~/.config/Claude/claude_desktop_config.json`
-- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
-
+- **OpenCode** (`~/.config/opencode/opencode.json`):
 ```json
 {
-  "mcpServers": {
-    "codex-sky": {
-      "command": "/home/USER/.local/bin/cua_repl",
-      "args": [],
-      "env": {
-        "CUA_REPL_ENABLED_SURFACES": "computer",
-        "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
-        "OAI_SKY_LINUX_BIN": "/home/USER/.local/bin/sky_linux",
-        "OAI_SKY_LINUX_CLIENT": "auto"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Cursor</strong> (<code>~/.cursor/mcp.json</code> or <code>.cursor/mcp.json</code>)</summary>
-
-Config path: `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (workspace)
-
-```json
-{
-  "mcpServers": {
-    "codex-sky": {
-      "command": "/home/USER/.local/bin/cua_repl",
-      "args": [],
-      "env": {
-        "CUA_REPL_ENABLED_SURFACES": "computer",
-        "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
-        "OAI_SKY_LINUX_BIN": "/home/USER/.local/bin/sky_linux",
-        "OAI_SKY_LINUX_CLIENT": "auto"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Windsurf</strong> (<code>~/.codeium/windsurf/mcp_config.json</code>)</summary>
-
-Config path: `~/.codeium/windsurf/mcp_config.json`
-
-```json
-{
-  "mcpServers": {
-    "codex-sky": {
-      "command": "/home/USER/.local/bin/cua_repl",
-      "args": [],
-      "env": {
-        "CUA_REPL_ENABLED_SURFACES": "computer",
-        "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
-        "OAI_SKY_LINUX_BIN": "/home/USER/.local/bin/sky_linux",
-        "OAI_SKY_LINUX_CLIENT": "auto"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>OpenCode</strong> (<code>~/.config/opencode/opencode.json</code>)</summary>
-
-Config path: `~/.config/opencode/opencode.json`
-
-```json
-{
-  "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "codex-sky": {
       "type": "local",
@@ -300,37 +178,7 @@ Config path: `~/.config/opencode/opencode.json`
 }
 ```
 
-</details>
-
-<details>
-<summary><strong>Gemini CLI</strong> (<code>~/.gemini/settings.json</code>)</summary>
-
-Config path: `~/.gemini/settings.json`
-
-```json
-{
-  "mcpServers": {
-    "codex-sky": {
-      "command": "/home/USER/.local/bin/cua_repl",
-      "args": [],
-      "env": {
-        "CUA_REPL_ENABLED_SURFACES": "computer",
-        "CUA_REPL_NODE_REPL_PATH": "/home/USER/.local/bin/node_repl",
-        "OAI_SKY_LINUX_BIN": "/home/USER/.local/bin/sky_linux",
-        "OAI_SKY_LINUX_CLIENT": "auto"
-      }
-    }
-  }
-}
-```
-
-</details>
-
-<details>
-<summary><strong>Zed</strong> (<code>~/.config/zed/settings.json</code>)</summary>
-
-Config path: `~/.config/zed/settings.json`
-
+- **Zed** (`~/.config/zed/settings.json`):
 ```json
 {
   "context_servers": {
@@ -350,13 +198,7 @@ Config path: `~/.config/zed/settings.json`
 }
 ```
 
-</details>
-
-<details>
-<summary><strong>VS Code (GitHub Copilot MCP)</strong> (<code>~/.config/Code/User/mcp.json</code> or <code>.vscode/mcp.json</code>)</summary>
-
-Config path: `~/.config/Code/User/mcp.json` (user) or `.vscode/mcp.json` (workspace)
-
+- **VS Code Copilot MCP** (`~/.config/Code/User/mcp.json` or `.vscode/mcp.json`):
 ```json
 {
   "servers": {
@@ -412,19 +254,15 @@ Config path: `~/.config/Code/User/mcp.json` (user) or `.vscode/mcp.json` (worksp
 |  - Bottom-up AX pruning & condensed format |
 |  - PulseAudio / ffmpeg 24kHz WAV audio     |
 +-----------------------+--------------------+
-                        |  NDJSON server framing (OAI_SKY_LINUX_BIN)
-                        v
-+------------------------------------------------------------------------------+
-|  sky_linux  (crates/sky-linux)                                               |
-|  22 commands + hidden SKYCLIP1 clipboard_owner + EOF held-key teardown       |
-|  +-----------------------+  +-----------------------+  +-------------------+ |
-|  |  X11 (pure x11rb)     |  |  Wayland / Hyprland   |  |  AT-SPI2 (D-Bus)  | |
-|  |  XTEST / SendEvent    |  |  Hyprland Unix IPC    |  |  Pure-Rust D-Bus  | |
-|  |  XComposite / XFixes  |  |  grim + wl-clipboard  |  |  13 state bits    | |
-|  |  60Hz Virtual Cursor  |  |  evdev / uinput       |  |  5000 nodes / 64d | |
-|  |  INCR Multi-Format    |  |  Env auto-hydration   |  |  Verified Paste   | |
-|  +-----------------------+  +-----------------------+  +-------------------+ |
-+------------------------------------------------------------------------------+
+                        |
+          +-------------+-------------+-------------------+
+          v                           v                   v
++----------------------+   +--------------------+   +--------------------+
+|  sky_linux           |   |  sky_mac           |   |  sky_windows       |
+|  X11 + Wayland/Hypr  |   |  CodexIPC-5 (4B LE)|   |  Window2/3+Desktop |
+|  240Hz Liquid Cursor |   |  AXUIElement + SCK |   |  UIA + WGC + DComp |
+|  AT-SPI2 Pure D-Bus  |   |  FogCursor + 45png |   |  CF_HTML + Esc 130 |
++----------------------+   +--------------------+   +--------------------+
 ```
 
 ---
@@ -435,8 +273,8 @@ Config path: `~/.config/Code/User/mcp.json` (user) or `.vscode/mcp.json` (worksp
 | :--- | :--- | :--- | :--- |
 | [`sky-protocol`](crates/sky-protocol) | Shared wire schemas | — | FullDesktop, Window, Window2, Window3, Desktop, `SkyServiceRequest`, `WireMedia`, `ServerErrorCode` (`-10000..-10020`) |
 | [`sky-linux`](crates/sky-linux) | `sky_linux_x64` | `sky_linux` (~4.4 MB) | Pure-Rust X11 (`XTEST`, `SendEvent`, `XComposite`, `XFixes`, 240 Hz frosted-glass virtual cursor), pure-Rust D-Bus + AT-SPI2, multi-format `INCR` + `SKYCLIP1` clipboard, exact 48&times;48 cursor PNG, Wayland/Hyprland backend + `zwlr_layer_shell_v1` second-cursor overlay |
-| [`sky-mac`](crates/sky-mac) | `Codex Computer Use.app` (`SkyComputerUseService`) | `sky_mac` (~5.1 MB) | `CodexComputerUseIPC-5` 4-byte-LE JSON-RPC 2.0 daemon (`-10000..-10032`), 9-stage AX pipeline & diffing, 190+ `XKeysym` map, 5 s user-intervention debounce, 24 kHz WAV audio, embedded 45 `LensSequence` PNGs + 7 `AppInstructions` + `Appshot.wav`, macOS FFI |
-| [`sky-windows`](crates/sky-windows) | `codex-computer-use.exe` + `codex-computer-use-swift.exe` | `sky_windows` (~2.4 MB) | Window2 + Window3 (`window_protocol_version: 1`) + Full Desktop (`SKY_WINDOWS_FULL_DESKTOP=1`) NDJSON & 4-byte-LE native pipe server, 11-stage UIA pipeline/diffing/pagination, `CF_HTML`, DPI normalization, exact Direct2D cursor Bezier geometry, `appshot_wave.wav`, 24 kHz WASAPI WAV, Escape exit `130` |
+| [`sky-mac`](crates/sky-mac) | `Codex Computer Use.app` | `sky_mac` (~5.1 MB) | `CodexComputerUseIPC-5` 4-byte-LE JSON-RPC 2.0 daemon (`-10000..-10032`), 9-stage AX pipeline & diffing, 190+ `XKeysym` map, 5 s user-intervention debounce, 24 kHz WAV audio, embedded 45 `LensSequence` PNGs + 7 `AppInstructions` + `Appshot.wav`, macOS FFI |
+| [`sky-windows`](crates/sky-windows) | `codex-computer-use*.exe` | `sky_windows` (~2.4 MB) | Window2 + Window3 (`window_protocol_version: 1`) + Full Desktop (`SKY_WINDOWS_FULL_DESKTOP=1`) NDJSON & 4-byte-LE native pipe server, 11-stage UIA pipeline/diffing/pagination, `CF_HTML`, DPI normalization, exact Direct2D cursor Bezier geometry, `appshot_wave.wav`, 24 kHz WASAPI WAV, Escape exit `130` |
 | [`sky-core`](crates/sky-core) | `@oai/sky` | — | `ActionSettler`, 0-based `ElementIds`, bottom-up AX tree pruning/formatting, PulseAudio/`ffmpeg` audio + `SKY_AUDIO_MODEL_ALLOWLIST`, `SkyLinuxTransport`, `MacSkyBackend`, `WindowsSkyBackend`, `SkyService` |
 | [`cua-core`](crates/cua-core) | `@oai/cua` | — | `TinySkyAlt`, serialized `BootstrapEmitter`, 7-step confirmation & CAPTCHA policy, Linux/Mac/Windows app bindings, `BrowserApi` + strict `parse_tab_mention`, `TinySkyVisionOnly`, 14 `tinysky-alt` docs |
 | [`node-repl`](crates/node-repl) | `node_repl` | `node_repl` (~12 MB) | MCP stdio server (`js`, `js_add_node_module_dir`, `js_reset`, `turn_ended`), all 9 exact JS worker assets, JSONL IPC, Unix socket `NativePipeBroker`, host services, in-process Rust `SkyService` |
@@ -445,8 +283,6 @@ Config path: `~/.config/Code/User/mcp.json` (user) or `.vscode/mcp.json` (worksp
 ---
 
 ## Usage & JS API
-
-### Persistent `js` MCP Session
 
 ```javascript
 // 1. Discover apps & open windows
@@ -468,29 +304,12 @@ const shots = await cua.computer.get_screenshot();
 await nodeRepl.emitImage(shots[0].bytes);
 ```
 
-### Standalone `sky_linux` CLI & NDJSON Server
+Standalone `sky_linux` CLI / NDJSON server:
 
 ```bash
-# One-shot commands
 sky_linux --client auto list_windows
-sky_linux --client auto list_apps
 sky_linux --client auto --mouse-size-px 24 get_screenshot
-
-# Persistent NDJSON server (all 21 commands + key_down/key_up/clipboard_*)
 printf '{"id":1,"command":"list_windows","input":{}}\n' | sky_linux --client auto server
-```
-
-### Upstream `@oai/*` Interop Mode
-
-Point `NODE_REPL_NODE_MODULE_DIRS` at an existing Codex/ChatGPT `cua_node/lib/node_modules` directory to run upstream `@oai/cua` and `@oai/browser-desktop` directly on top of the Rust `cua_repl` + `node_repl` + `SkyService` + `sky_linux` stack:
-
-```bash
-CUA_REPL_ENABLED_SURFACES=computer,browser \
-NODE_REPL_NODE_MODULE_DIRS=/usr/lib/chatgpt/resources/cua_node/lib/node_modules \
-CUA_REPL_NODE_REPL_PATH=~/.local/bin/node_repl \
-OAI_SKY_LINUX_BIN=~/.local/bin/sky_linux \
-OAI_SKY_LINUX_CLIENT=auto \
-~/.local/bin/cua_repl
 ```
 
 ---
@@ -504,14 +323,11 @@ OAI_SKY_LINUX_CLIENT=auto \
 | `CUA_REPL_NODE_REPL_PATH` | sibling `node_repl` | Absolute path to `node_repl` binary |
 | `OAI_SKY_LINUX_BIN` | sibling `sky_linux` | Override path to `sky_linux` binary |
 | `OAI_SKY_LINUX_CLIENT` | `x11-full-desktop` | Linux backend: `x11-full-desktop`, `wayland`, or `auto` |
-| `OAI_SKY_CONFIG_PATH` | OS default | Optional JSON config file overriding target/options |
-| `OAI_SKY_LINUX_BACKTRACE` | concise | Set to `full` for full Rust anyhow backtraces |
-| `SKY_LINUX_WINDOW_CURSOR` | off | Enable 60 Hz X11 animated virtual cursor overlay |
-| `SKY_ENABLE_AUDIO` / `NODE_REPL_ENABLE_AUDIO` | off | Set both to `1` to enable 24 kHz stereo WAV recording via PulseAudio/`ffmpeg` |
+| `SKY_LINUX_WINDOW_CURSOR` | `animated` | Virtual cursor mode: `animated`, `instant`, or `disabled` |
+| `SKY_ENABLE_AUDIO` / `NODE_REPL_ENABLE_AUDIO` | off | Set both to `1` to enable 24 kHz stereo WAV recording |
 | `SKY_AUDIO_MODEL_ALLOWLIST` | unset | Optional JSON array restricting audio recording to allowlisted model names |
-| `NODE_REPL_NODE_MODULE_DIRS` | built-in fallback | Path-delimited extra `node_modules` directories (checked before built-in `@oai` fallback) |
+| `NODE_REPL_NODE_MODULE_DIRS` | built-in fallback | Path-delimited extra `node_modules` dirs (checked before built-in `@oai` fallback) |
 | `NODE_REPL_USE_NODE_SKY` | `0` | Set to `1` to route `sky` RPCs to Node `trusted-worker.js` instead of in-process Rust `SkyService` |
-| `NODE_REPL_LAZY_TRUSTED_WORKER` | `0` | Set to `1` to defer spawning `trusted-worker.js` until first external service call |
 
 ---
 
@@ -522,7 +338,17 @@ cargo test --workspace
 python3 scripts/verify_parity.py
 ```
 
-All **168 unit & integration tests** pass across all **8 crates** (`sky-protocol`, `sky-linux`, `sky-mac`, `sky-windows`, `sky-core`, `cua-core`, `node-repl`, `cua-repl`), and `scripts/verify_parity.py` verifies byte-for-byte asset parity and 1:1 differential runtime parity directly against upstream `sky_linux_x64` with zero diffs.
+All **168 unit & integration tests** pass across all **8 crates**, and `scripts/verify_parity.py` verifies byte-for-byte asset parity and 1:1 differential runtime parity directly against upstream `sky_linux_x64` with zero diffs.
+
+---
+
+## Contributing
+
+PRs, issues, bug reports, and platform improvements (especially testing on macOS, Windows, and additional Wayland compositors) are very welcome!
+
+1. Fork the repo and create a branch off `main`.
+2. Run `cargo test --workspace` (and `python3 scripts/verify_parity.py` on Linux if applicable).
+3. Open a pull request describing what you fixed or added.
 
 ---
 

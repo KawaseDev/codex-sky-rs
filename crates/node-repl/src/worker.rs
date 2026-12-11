@@ -3061,6 +3061,7 @@ mod tests {
         mgr.shutdown_all().await;
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn exact_trusted_worker_hooks_config_meta_pipe_and_dynamic_module_dir() {
         let tmp = tempfile::tempdir().unwrap();
